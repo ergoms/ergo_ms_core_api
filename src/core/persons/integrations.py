@@ -13,6 +13,7 @@ from src.core.integrations.module_contracts import (
     CORE_PERSON_ENSURE_FOR_USER,
     CORE_PERSON_FIND_BY_USERS,
     CORE_PERSON_FIND_NAMESAKES,
+    CORE_PERSON_FIND_NAMESAKES_MANY,
     CORE_PERSON_GET,
     CORE_PERSON_LINK,
     CORE_PERSON_MERGE,
@@ -89,6 +90,11 @@ def _find_namesakes(*, last_name='', first_name='', middle_name='', person_name=
         person_name=person_name,
         limit=limit or service.NAMESAKES_LIMIT,
     )
+
+
+@bridge.provide_op(CORE_PERSON_FIND_NAMESAKES_MANY)
+def _find_namesakes_many(*, names, **_):
+    return service.namesakes_many(names)
 
 
 @bridge.provide_op(CORE_PERSON_UPDATE)

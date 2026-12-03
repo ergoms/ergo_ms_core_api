@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
+from collections import defaultdict
 from datetime import date
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Value
+from django.db.models.functions import Lower, Replace
 
 from src.core.audit import core_actions
 from src.core.audit.models import AuditEvent
@@ -263,6 +266,35 @@ def _names_match(candidate: dict, last: str, first: str, middle: str) -> bool:
         return False
     other_middle = fold(candidate['middle_name'])
     return not (middle and other_middle) or middle[:1] == other_middle[:1]
+
+
+def namesakes_many(names) -> dict:
+    """Кандидаты из карточек и связанных учёток для строк одного пакета импорта."""
+    requested = {}
+    surnames = set()
+    for name in names:
+        last, first, middle = split_person_name(name)
+        initials = re.fullmatch(r'([^\W\d_])\.\s*(?:([^\W\d_])\.)?', ' '.join((first, middle)).strip())
+        if initials:
+            first, middle = initials.groups()
+        requested[name] = (fold(last), fold(first), fold(middle), bool(initials))
+        surnames.update([last.replace('ё', 'е').replace('Ё', 'Е'), fold(last)])
+    surname = Replace(Replace(Lower('last_name'), Value('ё'), Value('е')), Value('Ё'), Value('Е'))
+    users = User.objects.annotate(surname=surname).filter(surname__in=surnames).values_list('public_id', flat=True)
+    people = Person.objects.annotate(surname=surname).filter(
+        Q(user_public_id__in=users) | Q(user_public_id__isnull=True, surname__in=surnames)
+    )
+    index = defaultdict(list)
+    for card in payloads(list(people)).values():
+        index[fold(card['last_name'])].append({
+            key: card[key] for key in ('public_id', 'full_name', 'first_name', 'middle_name', 'birth_date')
+        })
+    return {
+        name: [card for card in index[last]
+               if (fold(card['first_name'])[:1] if initials else fold(card['first_name'])) == first
+               and (not middle or not card['middle_name'] or fold(card['middle_name']).startswith(middle[0]))]
+        for name, (last, first, middle, initials) in requested.items()
+    }
 
 
 def find_namesakes(*, last_name='', first_name='', middle_name='', person_name='', limit=NAMESAKES_LIMIT) -> list[dict]:
