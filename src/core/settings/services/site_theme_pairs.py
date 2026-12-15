@@ -19,13 +19,18 @@ def pair_key_for_theme(theme) -> str:
 def build_site_theme_pair(queryset, theme) -> dict:
     """Пара для конкретной темы сайта: light+dark по theme_pair, либо одиночный вариант."""
     key = (theme.theme_pair or '').strip()
+    variants = {}
     if key:
-        pair_qs = queryset.filter(module_key__isnull=True, theme_pair=key)
-        light = pair_qs.filter(base_theme='light').first()
-        dark = pair_qs.filter(base_theme='dark').first()
-    else:
-        light = theme if theme.base_theme == 'light' else None
-        dark = theme if theme.base_theme == 'dark' else None
+        for variant in queryset.filter(module_key__isnull=True, theme_pair=key):
+            variants.setdefault(variant.base_theme, variant)
+    return _serialize_pair(theme, variants, ThemeSerializer())
+
+
+def _serialize_pair(theme, variants, serializer: ThemeSerializer) -> dict:
+    if not (theme.theme_pair or '').strip():
+        variants = {theme.base_theme: theme}
+    light = variants.get('light')
+    dark = variants.get('dark')
 
     display_name = light.name if light else (dark.name if dark else theme.name)
 
@@ -36,20 +41,24 @@ def build_site_theme_pair(queryset, theme) -> dict:
         'is_available': bool((light and light.is_available) or (dark and dark.is_available)),
         'is_system': bool((light and light.is_system) or (dark and dark.is_system)),
         'variants': {
-            'light': ThemeSerializer(light).data if light else None,
-            'dark': ThemeSerializer(dark).data if dark else None,
+            'light': serializer.to_representation(light) if light else None,
+            'dark': serializer.to_representation(dark) if dark else None,
         },
     }
 
 
 def list_site_theme_pairs(queryset) -> list[dict]:
     """Группирует темы сайта в пары для каталога быстрого выбора."""
-    seen = set()
-    result = []
+    first_by_key = {}
+    variants = {}
     for theme in queryset.order_by('-is_default', '-is_system', 'name'):
-        key = pair_key_for_theme(theme)
-        if key in seen:
-            continue
-        seen.add(key)
-        result.append(build_site_theme_pair(queryset, theme))
-    return result
+        first_by_key.setdefault(pair_key_for_theme(theme), theme)
+        if theme.module_key is None and theme.theme_pair:
+            # В порядке каталога первая палитра каждого вида имеет приоритет.
+            variants.setdefault(theme.theme_pair, {}).setdefault(theme.base_theme, theme)
+
+    serializer = ThemeSerializer()
+    return [
+        _serialize_pair(theme, variants.get(key, {}), serializer)
+        for key, theme in first_by_key.items()
+    ]

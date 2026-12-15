@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from functools import lru_cache
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 from uuid import UUID
@@ -37,10 +41,16 @@ _TOKEN_HEADER = 'X-Bridge-Token'
 
 
 _STREAM_READ_TIMEOUT = 300.0
-# Один таймаут на хост: bridge.all не должен обходить каждый порт мёртвой машины.
+# После таймаута пропускаем ещё не начатые запросы ко всем портам этого хоста.
 _PEER_DOWN_SECONDS = 30.0
 _peer_down_until: dict[str, float] = {}
 _peer_down_lock = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _group_pool(pid: int) -> ThreadPoolExecutor:
+    # Общий предел для всех запросов процесса. После fork нужны новые потоки.
+    return ThreadPoolExecutor(max_workers=4, thread_name_prefix='bridge-all')
 
 
 def _peer_host(url: str) -> str:
@@ -217,8 +227,6 @@ def _http_client(timeout: float | httpx.Timeout | None = None) -> httpx.Client:
 
 def _self_base_url() -> str | None:
     """URL этого процесса в карте сервисов — не звать сам себя по HTTP."""
-    import os
-
     role = (getattr(settings, 'ERGO_PROCESS_ROLE', '') or '').strip().lower()
     data = build_service_map()
     if role.startswith('module:'):
@@ -432,18 +440,32 @@ class HttpTransport:
         with self._lock:
             merged = dict(self._groups.get(group, {}))
 
-        for base in _remote_bases_for_group(group):
-            if _peer_cooling_down(base):
-                continue
-            try:
-                remote = self._remote_all(base, group)
-            except Exception:
-                logger.exception("Bridge HTTP all(%s) failed via %s", group, base)
-                continue
+        bases = [base for base in _remote_bases_for_group(group) if not _peer_cooling_down(base)]
+        if not bases:
+            return merged
+        if len(bases) == 1:
+            responses = [self._read_group(bases[0], group)]
+        else:
+            pool = _group_pool(os.getpid())
+            futures = [
+                pool.submit(copy_context().run, self._read_group, base, group)
+                for base in bases
+            ]
+            # Приоритет задаёт карта сервисов, а не скорость ответа.
+            responses = [future.result() for future in futures]
+        for remote in responses:
             for key, obj in remote.items():
-                if key not in merged:
-                    merged[key] = obj
+                merged.setdefault(key, obj)
         return merged
+
+    def _read_group(self, base: str, group: str) -> dict[str, Any]:
+        if _peer_cooling_down(base):
+            return {}
+        try:
+            return self._remote_all(base, group)
+        except Exception:
+            logger.exception("Bridge HTTP all(%s) failed via %s", group, base)
+            return {}
 
     def unregister(self, name: str) -> None:
         with self._lock:
