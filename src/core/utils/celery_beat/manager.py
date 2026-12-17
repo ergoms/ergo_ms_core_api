@@ -14,8 +14,18 @@ from typing import Dict, Any, List, Optional, Tuple
 from src.core.utils.celery.module_identity import resolve_celery_app_identity
 from src.core.utils.celery_beat.base import CeleryBeatModuleConfig
 from src.core.utils.auto_api.discovered_apps_cache import get_discovered_apps
-from src.core.utils.celery_config_cache import read_beat_schedule_cache, write_beat_schedule_cache
-from src.core.utils.module_registry import is_valid_module_name
+from src.core.utils.celery_config_cache import (
+    process_scoped_celery_cache,
+    read_beat_schedule_cache,
+    write_beat_schedule_cache,
+)
+from src.core.utils.module_registry import (
+    get_disabled_modules,
+    get_microservice_modules,
+    get_module_runtime,
+    get_process_role,
+    is_valid_module_name,
+)
 
 
 class CeleryBeatModuleManager:
@@ -24,20 +34,27 @@ class CeleryBeatModuleManager:
     Загружает конфигурации модулей из кэшированного списка discovered_apps.
     """
     
-    def __init__(self, use_config_cache: bool = True):
+    def __init__(self, use_config_cache: bool = True, *, scope_to_process: bool = False):
         self.modules_configs: Dict[str, CeleryBeatModuleConfig] = {}
         self.logger = logging.getLogger('celery.beat.manager')
+        self._scope_to_process = scope_to_process
+        self._loaded = False
         # Кэш используется только для прогрева; актуальное расписание всегда
         # собирается через get_beat_schedule() модулей (учитывает runtime-флаги .env).
-        self._use_config_cache = use_config_cache
-        cached = read_beat_schedule_cache() if use_config_cache else None
+        self._use_config_cache = use_config_cache and not process_scoped_celery_cache()
+        cached = read_beat_schedule_cache() if self._use_config_cache else None
         if cached is None:
             self._load_modules_from_cache()
 
     def _load_modules_from_cache(self) -> None:
         """Загружает конфигурации Beat для модулей из discovered_apps (параллельно)."""
-        from src.core.utils.module_registry import get_disabled_modules
         disabled = get_disabled_modules()
+        # Соседи на одном хосте доступны для локального вызова через мост,
+        # но каждый модуль запускает своё расписание только в своём Beat.
+        role = get_process_role() if self._scope_to_process else ''
+        owner = role.partition(':')[2] if role.startswith('module:') else ''
+        if self._scope_to_process and not owner and get_module_runtime() == 'microservice':
+            disabled = disabled | get_microservice_modules()
         all_apps = get_discovered_apps()
         module_apps = [app for app in all_apps if app.startswith('modules.')]
         items: List[Tuple[str, str, str]] = []
@@ -46,7 +63,7 @@ class CeleryBeatModuleManager:
             if identity is None:
                 continue
             config_key, catalog_name, logger_name = identity
-            if catalog_name in disabled:
+            if catalog_name in disabled or (owner and catalog_name != owner):
                 continue
             if not is_valid_module_name(config_key):
                 self.logger.warning(
@@ -65,6 +82,7 @@ class CeleryBeatModuleManager:
                 if result is not None:
                     module_name, config_instance = result
                     self.modules_configs[module_name] = config_instance
+        self._loaded = True
         self._save_schedule_to_cache()
 
     def _load_module_config(
@@ -133,7 +151,7 @@ class CeleryBeatModuleManager:
     
     def get_all_beat_schedules(self) -> Dict[str, Dict[str, Any]]:
         """Собирает расписания из конфигов модулей (с учётом runtime-настроек)."""
-        if not self.modules_configs:
+        if not self._loaded:
             self._load_modules_from_cache()
         return self._build_beat_schedules()
     

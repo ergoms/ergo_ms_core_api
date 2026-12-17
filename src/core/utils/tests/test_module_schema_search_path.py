@@ -1,5 +1,8 @@
+from unittest.mock import patch
+
 from django.test import SimpleTestCase
 
+from src.core.utils.database import module_schema
 from src.core.utils.database.module_schema import search_path_for_process
 
 
@@ -26,3 +29,12 @@ class ModuleProcessSearchPathTests(SimpleTestCase):
             colocated_modules=('other_mod',),
         )
         self.assertEqual(path, 'm_demo_mod,m_other_mod,core')
+
+    def test_core_does_not_resolve_unused_module_neighbors(self):
+        with (
+            patch.dict('os.environ', {'PROCESS_MODULES': ''}),
+            patch.object(module_schema, 'installed_module_schema_names', return_value=['m_demo']),
+            patch.object(module_schema, '_colocated_module_dir_names') as neighbors,
+        ):
+            self.assertEqual(search_path_for_process(process_role='api'), 'core,m_demo')
+            neighbors.assert_not_called()

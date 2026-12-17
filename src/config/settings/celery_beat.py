@@ -68,8 +68,9 @@ else:
 
 # ==================== Расписание задач из модулей ====================
 
-# Инициализируем менеджер Beat модулей
-beat_module_manager = CeleryBeatModuleManager()
+# Файловые планировщики независимы. При общей БД синхронизации нужен
+# полный набор записей, иначе она удалит расписания соседних модулей.
+beat_module_manager = CeleryBeatModuleManager(scope_to_process=db_alias is None)
 
 # Собираем все расписания из модулей
 CELERY_BEAT_SCHEDULE = beat_module_manager.get_all_beat_schedules()
