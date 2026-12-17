@@ -37,21 +37,39 @@ def _safe_ident(name: str) -> bool:
     return bool(name) and all(ch.isalnum() or ch == '_' for ch in name)
 
 
-def ensure_pg_schemas(connection) -> None:
-    from src.core.utils.database.module_schema import CORE_SCHEMA, installed_module_schema_names
+def ensure_pg_schemas(connection, *, set_process_path: bool = False) -> None:
+    from src.core.utils.database.module_schema import (
+        CORE_SCHEMA,
+        installed_module_schema_names,
+        search_path_for_process,
+    )
 
     if getattr(connection, 'vendor', '') != 'postgresql':
         return
     if _is_maintenance_connection(connection):
         return
     if getattr(connection, '_ergo_schema_ready', False):
+        if set_process_path:
+            apply_process_search_path(connection)
         return
-    names = [CORE_SCHEMA, *installed_module_schema_names()]
+    names = [name for name in (CORE_SCHEMA, *installed_module_schema_names()) if _safe_ident(name)]
+    path = search_path_for_process() if set_process_path else ''
     with connection.cursor() as cursor:
+        # При подключении один обмен с БД на весь набор схем и настройку сессии.
+        # Во время миграций сохраняем путь, который выбрало приложение.
+        lookup = 'SELECT nspname::text FROM pg_catalog.pg_namespace WHERE nspname = ANY(%s)'
+        if path:
+            cursor.execute(
+                f"SELECT pg_catalog.set_config('search_path', %s, false), ARRAY({lookup})",
+                [path, names],
+            )
+            present = set(cursor.fetchone()[1])
+        else:
+            cursor.execute(lookup, [names])
+            present = {row[0] for row in cursor.fetchall()}
         for name in names:
-            if not _safe_ident(name):
-                continue
-            cursor.execute(f'CREATE SCHEMA IF NOT EXISTS {name}')
+            if name not in present:
+                cursor.execute(f'CREATE SCHEMA IF NOT EXISTS {name}')
     connection._ergo_schema_ready = True
 
 
@@ -88,10 +106,7 @@ def apply_app_search_path(connection, app_label: str) -> None:
 
 
 def _on_connection_created(sender, connection, **_kwargs) -> None:
-    if getattr(connection, 'vendor', '') != 'postgresql':
-        return
-    ensure_pg_schemas(connection)
-    apply_process_search_path(connection)
+    ensure_pg_schemas(connection, set_process_path=True)
 
 
 def _on_pre_migrate(sender, app_config, using, **_kwargs) -> None:

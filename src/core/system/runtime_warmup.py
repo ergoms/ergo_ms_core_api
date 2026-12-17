@@ -11,6 +11,11 @@ from __future__ import annotations
 
 import logging
 import time
+from functools import partial
+
+from django.db import connections
+
+from src.config.env import env
 
 logger = logging.getLogger(__name__)
 
@@ -19,15 +24,48 @@ _REDIS_WARMUP_ATTEMPTS = 5
 _REDIS_WARMUP_DELAY_SEC = 0.5
 
 
+def _reset_session(raw, *, timezone):
+    # Не передаём следующему запросу настройки, временные таблицы и блокировки.
+    raw.autocommit = True
+    raw.execute('DISCARD ALL')
+    if timezone and raw.info.parameter_status('TimeZone') != timezone:
+        raw.execute("SELECT set_config('TimeZone', %s, false)", (timezone,))
+
+
+def configure_asgi_pool() -> None:
+    size = env.int('API_DATABASE_POOL_SIZE', default=0)
+    if size <= 0:
+        return
+    db = connections['default']
+    config = db.settings_dict
+    if db.vendor != 'postgresql' or config.get('CONN_MAX_AGE', 0) != 0:
+        return
+    options = config.get('OPTIONS', {})
+    if 'pool' in options or options.get('assume_role') or options.get('prepare_threshold') is not None:
+        return
+    # Соединение, открытое при инициализации приложений, ещё не принадлежит пулу.
+    db.close()
+    config['CONN_HEALTH_CHECKS'] = True
+    config['OPTIONS'] = {
+        **options,
+        'pool': {
+            'min_size': 0,
+            'max_size': size,
+            'reset': partial(_reset_session, timezone=db.timezone_name),
+        },
+    }
+
+
 def warmup_runtime_connections() -> None:
     """Устанавливает соединение с БД и проверяет cache backend; ошибки не прерывают старт."""
     try:
-        from django.db import connections
-
         connection = connections['default']
-        connection.ensure_connection()
-        with connection.cursor() as cursor:
-            cursor.execute('SELECT 1')
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT 1')
+        finally:
+            if connection.settings_dict.get('OPTIONS', {}).get('pool'):
+                connection.close()
     except Exception as exc:
         logger.warning('[WARNING] Прогрев PostgreSQL не удался: %s', exc)
 

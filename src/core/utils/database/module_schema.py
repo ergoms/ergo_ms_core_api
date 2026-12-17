@@ -134,6 +134,9 @@ def search_path_for_process(
     """
     role = (process_role or os.environ.get('ERGO_PROCESS_ROLE', '') or '').strip()
     explicit = (process_modules or os.environ.get('PROCESS_MODULES', '') or '').strip()
+    if not role.startswith('module:') and not explicit:
+        return _dedupe_search_path([CORE_SCHEMA, *installed_module_schema_names()])
+
     if colocated_modules is None:
         siblings = [module_schema_name(name) for name in _colocated_module_dir_names()]
     else:
@@ -144,13 +147,9 @@ def search_path_for_process(
         own = module_schema_name(name)
         return _dedupe_search_path([own, *siblings, CORE_SCHEMA])
 
-    if explicit:
-        names = [n.strip() for n in explicit.split(',') if n.strip()]
-        own = [module_schema_name(n) for n in names]
-        return _dedupe_search_path([*own, *siblings, CORE_SCHEMA])
-
-    extra = installed_module_schema_names()
-    return _dedupe_search_path([CORE_SCHEMA, *extra])
+    names = [n.strip() for n in explicit.split(',') if n.strip()]
+    own = [module_schema_name(n) for n in names]
+    return _dedupe_search_path([*own, *siblings, CORE_SCHEMA])
 
 
 def apply_search_path_options(databases: Mapping[str, dict]) -> dict:

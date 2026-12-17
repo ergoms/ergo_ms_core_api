@@ -21,8 +21,9 @@ django_asgi_app = get_asgi_application()
 ensure_django_celery_configured()
 
 # После полной инициализации apps (не в AppConfig.ready — иначе RuntimeWarning).
-from src.core.system.runtime_warmup import warmup_runtime_connections
+from src.core.system.runtime_warmup import configure_asgi_pool, warmup_runtime_connections
 
+configure_asgi_pool()
 warmup_runtime_connections()
 
 from asgiref.sync import ThreadSensitiveContext
