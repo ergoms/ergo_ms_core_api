@@ -7,7 +7,7 @@ from src.core.cms.adp.views_admin_users_detail import (
     AdminUserAvatarView,
     AdminUserDetailView,
 )
-from src.core.cms.adp.views_admin_users_list import AdminUserRoleListView
+from src.core.cms.adp.views_admin_users_list import AdminUserRoleListView, AdminUserTargetView
 from src.core.cms.adp.views_admin_users_sessions import (
     AdminUserDeviceDetailView,
     AdminUserDevicesView,
@@ -16,6 +16,7 @@ from src.core.cms.adp.views_admin_users_sessions import (
 
 __all__ = [
     'AdminUserRoleListView',
+    'AdminUserTargetView',
     'AdminUserDetailView',
     'AdminUserAvatarView',
     'AdminUserResetPasswordView',

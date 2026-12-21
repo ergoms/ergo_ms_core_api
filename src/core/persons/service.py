@@ -495,25 +495,17 @@ def link(person_public_id, user_public_id, *, actor_user_public_id, names_from=N
     person_names = _own_names(person)
     person_gender = person.gender or ''
     conflicts = _link_conflicts(
-        person_names,
-        person.birth_date,
-        account_names,
-        account_birth,
-        person_gender,
-        account_gender,
+        person_names, person.birth_date, account_names, account_birth, person_gender, account_gender,
     )
-    unresolved = {}
-    if 'names' in conflicts and names_from not in SIDES:
-        unresolved['names'] = conflicts['names']
-    if 'birth_date' in conflicts and birth_date_from not in SIDES:
-        unresolved['birth_date'] = conflicts['birth_date']
-    if 'gender' in conflicts and gender_from not in SIDES:
-        unresolved['gender'] = conflicts['gender']
+    choices = {'names': names_from, 'birth_date': birth_date_from, 'gender': gender_from}
+    unresolved = {key: value for key, value in conflicts.items() if choices[key] not in SIDES}
     if unresolved:
         return {'status': 'conflict', 'conflicts': unresolved, 'person': payload(person)}
 
     other = Person.objects.filter(user_public_id=user.public_id).exclude(pk=person.pk).first()
     with transaction.atomic():
+        if not Person.objects.select_for_update().filter(pk=person.pk, user_public_id__isnull=True).exists():
+            raise PersonError('person_linked_to_other')
         merged_public_id = None
         if other is not None:
             merged_public_id = str(other.public_id)
@@ -567,11 +559,10 @@ def link(person_public_id, user_public_id, *, actor_user_public_id, names_from=N
             'old': '',
             'new': str(user.public_id),
         }], severity=AuditEvent.SEVERITY_SECURITY)
-        bridge.emit(
-            CORE_PERSON_LINKED,
-            person_public_id=str(person.public_id),
-            user_public_id=str(user.public_id),
-        )
+        # Другие процессы не должны видеть привязку, пока создание учётки можно откатить.
+        transaction.on_commit(lambda: bridge.emit(
+            CORE_PERSON_LINKED, person_public_id=str(person.public_id), user_public_id=str(user.public_id),
+        ))
     return {'status': 'linked', 'person': payload(person), 'merged_public_id': merged_public_id}
 
 

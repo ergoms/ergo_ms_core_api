@@ -1,8 +1,14 @@
 """Список и создание пользователей в админ-панели."""
 from django.contrib.auth import get_user_model
-from src.core.utils.swagger.yasg_compat import swagger_auto_schema, openapi
+from django.db import transaction
+from django.utils.translation import gettext as _
 from rest_framework import status
+from rest_framework.exceptions import APIException, NotFound
 from rest_framework.response import Response
+
+from src.core.integrations import bridge
+from src.core.integrations.module_contracts import ADMIN_USER_TARGETS_GROUP
+from src.core.utils.swagger.yasg_compat import swagger_auto_schema, openapi
 
 from src.core.audit.shortcuts import audit_log
 from src.core.cms.adp.admin_users_common import (
@@ -170,32 +176,67 @@ class AdminUserRoleListView(BaseAPIViewGlobalAdminMixin, BaseAPIView):
         responses={201: CMSUserSerializer(), 400: 'Ошибка валидации данных.'},
     )
     def post(self, request):
-        serializer = AdminCreateUserSerializer(data=request.data)
-        if not serializer.is_valid():
-            errors = parse_errors_to_dict(serializer.errors)
-            return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+        return _create_user_response(request)
 
-        data = serializer.validated_data
-        try:
-            user, meta = create_admin_user(
-                username=data['username'],
-                created_by=request.user,
-                password=data.get('password') or '',
-                first_name=data.get('first_name') or '',
-                last_name=data.get('last_name') or '',
-                middle_name=data.get('middle_name') or '',
-                email=data.get('email') or '',
-                role_id=data.get('role_id'),
-                role_group_ids=data.get('role_group_ids') or [],
-                send_password_notification=data.get('send_password_notification', True),
-            )
-        except AdminUserCreateError as exc:
-            return Response({'error': exc.message}, status=status.HTTP_400_BAD_REQUEST)
 
-        user = User.objects.select_related('adp_profile').get(pk=user.pk)
-        audit_log('user.created', request=request, severity='security',
-               entity={'type': 'user', 'label': user.get_full_name() or user.username},
-               meta={'username': user.username})
-        response_data = _build_admin_user_detail(user)
-        response_data.update(meta)
-        return Response(response_data, status=status.HTTP_201_CREATED)
+def _target(kind):
+    # Вызов по HTTP не может участвовать в откате записи пользователя.
+    target = bridge.local_group(ADMIN_USER_TARGETS_GROUP).get(kind)
+    if not isinstance(target, dict) or not all(callable(target.get(k)) for k in ('prepare', 'bind')):
+        raise NotFound(_('Создание учётной записи для этого объекта недоступно.'))
+    return target
+
+
+class AdminUserTargetView(BaseAPIViewGlobalAdminMixin, BaseAPIView):
+    def get(self, request, kind, public_id):
+        initial = _target(kind)['prepare'](public_id=public_id, actor=request.user, lock=False)
+        return Response({
+            key: initial.get(key) or ''
+            for key in ('last_name', 'first_name', 'middle_name', 'email')
+        }, headers={'Cache-Control': 'private, no-store'})
+
+    @swagger_auto_schema(request_body=AdminCreateUserSerializer, responses={201: CMSUserSerializer()})
+    @transaction.atomic
+    def post(self, request, kind, public_id):
+        target = _target(kind)
+        target['prepare'](public_id=public_id, actor=request.user, lock=True)
+        return _create_user_response(request, bind=target['bind'], public_id=public_id)
+
+
+def _create_user_response(request, *, bind=None, public_id=None):
+    serializer = AdminCreateUserSerializer(data=request.data)
+    if not serializer.is_valid():
+        errors = parse_errors_to_dict(serializer.errors)
+        return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+
+    data = serializer.validated_data
+    try:
+        user, meta = create_admin_user(
+            username=data['username'],
+            created_by=request.user,
+            password=data.get('password') or '',
+            first_name=data.get('first_name') or '',
+            last_name=data.get('last_name') or '',
+            middle_name=data.get('middle_name') or '',
+            email=data.get('email') or '',
+            role_id=data.get('role_id'),
+            role_group_ids=data.get('role_group_ids') or [],
+            send_password_notification=data.get('send_password_notification', True),
+        )
+    except AdminUserCreateError as exc:
+        return Response({'error': exc.message}, status=status.HTTP_400_BAD_REQUEST)
+
+    if bind is not None:
+        linked = bind(public_id=public_id, user_public_id=user.public_id, actor=request.user)
+        if linked is not True:
+            raise APIException(_('Не удалось привязать учётную запись.'))
+
+    user = User.objects.select_related('adp_profile').get(pk=user.pk)
+    audit_log(
+        'user.created', request=request, severity='security',
+        entity={'type': 'user', 'label': user.get_full_name() or user.username},
+        meta={'username': user.username},
+    )
+    response_data = _build_admin_user_detail(user)
+    response_data.update(meta)
+    return Response(response_data, status=status.HTTP_201_CREATED)

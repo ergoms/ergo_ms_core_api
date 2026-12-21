@@ -15,6 +15,9 @@ from __future__ import annotations
 # список JWT claims, карту entity-resolver'ов и request-атрибуты.
 SESSION_CLAIMS_GROUP = 'session_context.claims'
 
+# Только локальные обработчики. Привязка входит в транзакцию создания учётки.
+ADMIN_USER_TARGETS_GROUP = 'adp.admin_user_targets'
+
 AUDIT_ACTION_DEFINITIONS_GROUP = 'audit.action_definitions'
 # Измерения аудита (scope): по чему фильтровать/группировать журнал.
 # Дескриптор: {key, label, resolve(request)->value|None, filter_param?, indexed?,

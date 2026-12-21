@@ -45,6 +45,7 @@ from src.core.cms.adp.views_roles import (
 )
 from src.core.cms.adp.views_admin_users import (
     AdminUserRoleListView,
+    AdminUserTargetView,
     AdminUserDetailView,
     AdminUserAvatarView,
     AdminUserResetPasswordView,
@@ -145,6 +146,7 @@ urlpatterns = [
     path('module-permissions/<int:permission_id>/', ModulePermissionDetailView.as_view(), name='module_permission_detail'),
     path('module-catalog/', ModuleCatalogView.as_view(), name='module_catalog'),
     path('admin-users/', AdminUserRoleListView.as_view(), name='admin_users'),
+    path('admin-users/for/<slug:kind>/<uuid:public_id>/', AdminUserTargetView.as_view(), name='admin_user_target'),
     path('admin-users/by-ref/<uuid:ref>/', AdminUserDetailView.as_view(), name='admin_user_detail_by_ref'),
     path('admin-users/by-ref/<uuid:ref>/avatar/', AdminUserAvatarView.as_view(), name='admin_user_avatar_by_ref'),
     path(

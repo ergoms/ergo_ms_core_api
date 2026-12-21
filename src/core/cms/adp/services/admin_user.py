@@ -75,7 +75,7 @@ def create_admin_user(
     )
     del user_password
 
-    profile, _ = UserProfile.objects.get_or_create(user=user)
+    UserProfile.objects.get_or_create(user=user)
 
     role_groups = []
     if role_id:

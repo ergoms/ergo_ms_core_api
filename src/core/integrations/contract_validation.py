@@ -19,6 +19,7 @@ from django.conf import settings
 
 from src.core.integrations import bridge
 from src.core.integrations.module_contracts import (
+    ADMIN_USER_TARGETS_GROUP,
     AUDIT_ACTION_DEFINITIONS_GROUP,
     AUDIT_SCOPE_DIMENSIONS_GROUP,
     CORE_COMPOSE_ADMIN_PASSWORD_RESET,
@@ -93,6 +94,15 @@ def _expect_callable(value: Any, path: str, errors: list[str], *, required: bool
         return
     if not callable(value):
         errors.append(f'{path}: ожидается callable, получено {type(value).__name__}')
+
+
+def _validate_admin_user_targets(errors: list[str]) -> None:
+    for key, raw in bridge.local_group(ADMIN_USER_TARGETS_GROUP).items():
+        path = _path(ADMIN_USER_TARGETS_GROUP, str(key))
+        data = _expect_dict(raw, path, errors)
+        if data is not None:
+            for name in ('prepare', 'bind'):
+                _expect_callable(data.get(name), f'{path}.{name}', errors, required=True)
 
 
 def _validate_session_claims(errors: list[str]) -> None:
@@ -438,6 +448,7 @@ def _resolve_single_provider(name: str) -> Any | None:
 def collect_contract_violations() -> list[str]:
     """Список нарушений схем platform-контрактов моста (пустой — всё ок)."""
     errors: list[str] = []
+    _validate_admin_user_targets(errors)
     _validate_session_claims(errors)
     _validate_audit_actions(errors)
     _validate_audit_dimensions(errors)
