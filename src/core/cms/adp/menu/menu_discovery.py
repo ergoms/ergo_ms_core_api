@@ -7,6 +7,7 @@ import importlib
 import inspect
 import re
 
+from django.apps import apps
 from django.db import migrations
 
 from src.config.settings.base import DJANGO_CORE_DIR, MODULES_DIR
@@ -19,7 +20,6 @@ class MigrationApps:
     """Обёртка для вызова populate-функций миграций вне контекста миграций."""
 
     def get_model(self, app_label, model_name):
-        from django.apps import apps
         return apps.get_model(app_label, model_name)
 
 
@@ -162,7 +162,6 @@ def is_module_app_installed(module_name, subpath_parts) -> bool:
     тестов поднимают только часть приложений. Меню чужого модуля в таком процессе
     сеять нечем и незачем.
     """
-    from django.apps import apps
     from django.core.exceptions import AppRegistryNotReady
 
     try:
@@ -175,7 +174,6 @@ def is_module_app_installed(module_name, subpath_parts) -> bool:
 
 def are_migration_dependencies_installed(dependencies) -> bool:
     """Все приложения из dependencies миграции есть в реестре текущего процесса."""
-    from django.apps import apps
     from django.core.exceptions import AppRegistryNotReady
 
     try:
@@ -267,7 +265,7 @@ def discover_one_module_menu_migrations(module_name: str):
     return [(stem, populate_func) for stem, populate_func, _, _ in entries]
 
 
-def discover_module_menu_migrations():
+def discover_module_menu_migrations(*, applied_migrations):
     """
     Сканирует modules/*/api/migrations и modules/*/api/*/migrations.
     Возвращает список (module_name, migration_stem, populate_func) в порядке зависимостей.
@@ -289,11 +287,14 @@ def discover_module_menu_migrations():
 
         entries = []
         for subpath_parts, migrations_dir in iter_module_migration_dirs(module_dir):
-            if not is_module_app_installed(module_name, subpath_parts):
+            config = apps.get_containing_app_config(module_app_module_path(module_name, subpath_parts))
+            if config is None:
                 continue
-            entries.extend(
-                load_module_menu_migration_ops(module_name, subpath_parts, migrations_dir)
-            )
+            # При создании схемы restore_menu вызывается раньше части модулей.
+            # Их RunPython может записывать и данные в ещё не созданные таблицы.
+            for entry in load_module_menu_migration_ops(module_name, subpath_parts, migrations_dir):
+                if (config.label, entry[0]) in applied_migrations:
+                    entries.append(entry)
 
         if entries:
             module_entries[module_name] = entries

@@ -2,12 +2,43 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from django.test import SimpleTestCase
 
+from src.core.cms.adp.menu import menu_discovery
 from src.core.cms.adp.menu.catalog_apply import _order_behind_siblings, _parent_first
 from src.core.cms.adp.menu.catalog_export import normalize_menu_catalog
 from src.core.cms.adp.menu.catalog_sandbox import MenuCatalogStore
 from src.core.cms.adp.menu.migration_utils import MenuMigrationHelper
+
+
+class MenuMigrationDiscoveryTests(SimpleTestCase):
+    def test_only_applied_migrations_of_the_matching_app_are_replayed(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'demo' / 'api' / 'migrations').mkdir(parents=True)
+            entries = [
+                ('0001_menu', object(), [], ''),
+                ('0002_data_and_menu', object(), [], ''),
+            ]
+            with (
+                patch.object(menu_discovery, 'MODULES_DIR', root),
+                patch.object(menu_discovery.apps, 'get_containing_app_config',
+                             return_value=SimpleNamespace(label='demo_app')),
+                patch.object(menu_discovery, 'load_module_menu_migration_ops', return_value=entries),
+                patch('src.core.utils.module_registry.is_module_disabled', return_value=False),
+            ):
+                discover = menu_discovery.discover_module_menu_migrations
+                self.assertEqual(discover(applied_migrations=set()), [])
+                result = discover(applied_migrations={
+                    ('demo_app', '0001_menu'),
+                    ('other_app', '0002_data_and_menu'),
+                })
+                self.assertEqual(result, [('demo', '0001_menu', entries[0][1])])
 
 
 class MenuCatalogNormalizeTests(SimpleTestCase):

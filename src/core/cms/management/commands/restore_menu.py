@@ -15,6 +15,8 @@ populate с диска ядра для тех, кого соседи не отд
 import importlib
 
 from django.core.management.base import BaseCommand, CommandError
+from django.db import connection
+from django.db.migrations.recorder import MigrationRecorder
 
 from src.core.cms.adp.menu.catalog_apply import apply_module_menu_catalog
 from src.core.cms.adp.menu.catalog_export import collect_menu_catalogs
@@ -164,8 +166,19 @@ class Command(BaseCommand):
         from src.core.cms.adp.menu.models import MenuLayoutPlacement, MenuSeparatorLayout
 
         remote_catalogs = {}
+        discovered = []
         if not self.core_only:
             remote_catalogs = collect_menu_catalogs(module_filter=self.module_filter)
+            discovered = discover_module_menu_migrations(
+                applied_migrations=MigrationRecorder(connection).applied_migrations(),
+            )
+            if self.module_filter:
+                discovered = [x for x in discovered if x[0] == self.module_filter]
+                if not discovered and self.module_filter not in remote_catalogs:
+                    raise CommandError(
+                        f'Для модуля «{self.module_filter}» нет каталога menu.catalog '
+                        'или применённых миграций меню.'
+                    )
 
         if self.dry_run:
             access_map = _save_access_map()
@@ -189,9 +202,6 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(
                     f'[dry-run] Процесс {name}: {n_items} пунктов (menu.catalog)'
                 ))
-            discovered = discover_module_menu_migrations()
-            if self.module_filter:
-                discovered = [x for x in discovered if x[0] == self.module_filter]
             for name, stem, _ in discovered:
                 if name in remote_catalogs:
                     continue
@@ -220,15 +230,6 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.SUCCESS(
                     f'  {module_name}: menu.catalog ({item_n} пунктов, {sep_n} разделителей)'
                 ))
-
-            discovered = discover_module_menu_migrations()
-            if self.module_filter:
-                discovered = [x for x in discovered if x[0] == self.module_filter]
-                if not discovered and self.module_filter not in remote_catalogs:
-                    raise CommandError(
-                        f'Модуль "{self.module_filter}" не найден: нет процесса '
-                        f'menu.catalog и нет меню-миграции на диске ядра'
-                    )
 
             for module_name, migration_stem, populate_func in discovered:
                 if module_name in remote_catalogs:
