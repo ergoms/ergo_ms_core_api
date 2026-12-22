@@ -33,7 +33,7 @@ class CorsIdempotencyTests(unittest.TestCase):
 
     def preflight(self, method='PUT', origin='https://client.example', headers=None):
         request = RequestFactory().options(
-            '/api/scout/runs/example/retention/hold/', HTTP_ORIGIN=origin,
+            '/api/example/', HTTP_ORIGIN=origin,
             HTTP_ACCESS_CONTROL_REQUEST_METHOD=method,
             HTTP_ACCESS_CONTROL_REQUEST_HEADERS=headers or 'authorization,content-type,idempotency-key',
         )

@@ -59,6 +59,17 @@ def read_module_requires(module_name: str) -> Tuple[str, ...]:
     return read_module_integrations(module_name).requires
 
 
+def local_module_dependencies(module_name: str) -> List[str]:
+    """Модуль и его обязательные локальные зависимости для PROCESS_MODULES."""
+    remote = _remote_peer_names()
+    names = [module_name]
+    for name in names:
+        for dependency in read_module_requires(name):
+            if dependency not in remote and dependency not in names:
+                names.append(dependency)
+    return names
+
+
 def read_module_extends(module_name: str) -> Tuple[str, ...]:
     """Читает расширяющие зависимости из ``modules/<name>/integrations.yaml``."""
     return read_module_integrations(module_name).extends

@@ -395,8 +395,10 @@ def main() -> int:
     log.info('Подготовка Celery worker: читаем кэш очередей (warmup_celery при необходимости)...')
     all_queues = ensure_caches(verbose=opts.verbose)
     if module_name:
+        from src.core.utils.auto_api.module_load_order import local_module_dependencies
+
         os.environ['ERGO_PROCESS_ROLE'] = f'module:{module_name}'
-        os.environ['PROCESS_MODULES'] = module_name
+        os.environ['PROCESS_MODULES'] = ','.join(local_module_dependencies(module_name))
     else:
         os.environ.setdefault('ERGO_PROCESS_ROLE', 'worker')
     if module_name and opts.worker and not user_queues:

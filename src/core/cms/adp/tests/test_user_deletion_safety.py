@@ -8,12 +8,32 @@ from django.test import TestCase
 
 from src.core.cms.adp.models import UserProfile
 from src.core.cms.adp.services import user_deletion as service
+from src.core.persons import service as persons
 
 
 class UserDeletionSafetyTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username='delete-safety')
         UserProfile.objects.get_or_create(user=self.user)
+
+    def test_deletion_keeps_names_chosen_after_user_was_loaded(self):
+        admin = get_user_model().objects.create_superuser(username='link-admin', email='admin@example.invalid')
+        self.user.last_name = 'Прежняя'
+        self.user.save(update_fields=['last_name'])
+        person = persons.create_unlinked(last_name='Выбранная', first_name='Анна', middle_name='Ивановна')
+        result = persons.link(
+            person.public_id, self.user.public_id, actor_user_public_id=admin.public_id,
+            names_from=persons.SIDE_PERSON,
+        )
+        self.assertEqual(result['status'], 'linked')
+        self.assertEqual(self.user.last_name, 'Прежняя')
+        self.assertEqual(get_user_model().objects.get(pk=self.user.pk).last_name, 'Выбранная')
+
+        service.delete_admin_user(self.user)
+
+        person.refresh_from_db()
+        self.assertIsNone(person.user_public_id)
+        self.assertEqual((person.last_name, person.first_name, person.middle_name), ('Выбранная', 'Анна', 'Ивановна'))
 
     def test_blocked_deletion_rolls_back_core_cleanup_and_local_hooks(self):
         def hook(*args, **kwargs):

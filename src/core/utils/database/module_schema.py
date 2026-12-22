@@ -142,12 +142,10 @@ def search_path_for_process(
     else:
         siblings = [module_schema_name(name) for name in colocated_modules]
 
-    if role.startswith('module:'):
-        name = role.split(':', 1)[1].strip()
-        own = module_schema_name(name)
-        return _dedupe_search_path([own, *siblings, CORE_SCHEMA])
-
     names = [n.strip() for n in explicit.split(',') if n.strip()]
+    if role.startswith('module:'):
+        # Воркер загружает также обязательные локальные зависимости из PROCESS_MODULES.
+        names.insert(0, role.split(':', 1)[1].strip())
     own = [module_schema_name(n) for n in names]
     return _dedupe_search_path([*own, *siblings, CORE_SCHEMA])
 

@@ -579,11 +579,12 @@ def _snapshot_from_account(person: Person, user) -> None:
         person.gender = gender
 
 
-def _detach(person: Person, *, user=None, actor=None) -> Person:
+def _detach(person: Person, *, actor=None) -> Person:
     old = person.user_public_id
     if not old:
         return person
-    account = user if user is not None else User.objects.filter(public_id=old).first()
+    # При привязке могли изменить ФИО уже после загрузки пользователя для удаления.
+    account = _user_by_public_id(old)
     if account is not None:
         _snapshot_from_account(person, account)
     person.user_public_id = None
@@ -616,11 +617,10 @@ def detach_user(user) -> None:
     public_id = getattr(user, 'public_id', None)
     if not public_id:
         return
-    person = Person.objects.filter(user_public_id=public_id).first()
-    if person is None:
-        return
     with transaction.atomic():
-        _detach(person, user=user)
+        person = Person.objects.select_for_update().filter(user_public_id=public_id).first()
+        if person is not None:
+            _detach(person)
 
 
 def _merge(*, survivor: Person, loser: Person, actor=None, emit_linked=True) -> Person:
