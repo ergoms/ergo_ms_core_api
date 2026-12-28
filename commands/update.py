@@ -22,8 +22,6 @@ from commands.base import PoetryCommand
 from commands.install import (
     InstallCommand,
     _CORE_LOCK_GROUPS,
-    _NO_DEPS_PACKAGES,
-    _NO_DEPS_RUNTIME_DEPS,
 )
 
 
@@ -61,10 +59,8 @@ class UpdateCommand(PoetryCommand):
                 root_data, module_configs
             )
             if conflicts:
-                print("\nКонфликты версий (применена более строгая):")
-                for pkg, sources in conflicts.items():
-                    for src, ver in sources.items():
-                        print(f"  {pkg} [{src}]: {ver}")
+                installer._report_conflicts(conflicts)
+                return 1
             module_only = {
                 pkg: constraint
                 for pkg, constraint in merged_deps.items()
@@ -100,6 +96,8 @@ class UpdateCommand(PoetryCommand):
         else:
             print("─── В ядре указанных пакетов нет — poetry update пропущен.")
 
+        if module_configs and not installer._lock_allows_modules(project_root, merged_deps, frozenset()):
+            return 1
         if module_packages:
             print(
                 f"─── Обновление {len(module_packages)} пакетов модулей: "
@@ -157,26 +155,15 @@ class UpdateCommand(PoetryCommand):
             groups=_CORE_LOCK_GROUPS,
         )
 
-        regular_deps = {
-            pkg: constraint
-            for pkg, constraint in module_deps.items()
-            if pkg not in _NO_DEPS_PACKAGES
-        }
-        no_deps_packages = {
-            pkg: constraint
-            for pkg, constraint in module_deps.items()
-            if pkg in _NO_DEPS_PACKAGES
-        }
-
         all_sources = installer._collect_all_sources(project_root, root_data)
         extra_index_urls = installer._collect_extra_index_urls(
             module_deps, all_sources
         )
 
-        if regular_deps:
+        if module_deps:
             specs = [
                 installer._to_pip_requirement(pkg, constraint, project_root)
-                for pkg, constraint in sorted(regular_deps.items())
+                for pkg, constraint in sorted(module_deps.items())
             ]
             cmd: List[str] = [
                 sys.executable,
@@ -220,39 +207,5 @@ class UpdateCommand(PoetryCommand):
                     return result.returncode
             finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
-
-        for pkg, constraint in sorted(no_deps_packages.items()):
-            req_line = installer._to_pip_requirement(
-                pkg, constraint, project_root
-            )
-            runtime_deps = _NO_DEPS_RUNTIME_DEPS.get(pkg, [])
-            if runtime_deps:
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        "-m",
-                        "pip",
-                        "install",
-                        "--upgrade",
-                        *runtime_deps,
-                    ],
-                    cwd=str(project_root),
-                )
-                if result.returncode != 0:
-                    return result.returncode
-            cmd = [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--upgrade",
-                "--no-deps",
-                req_line,
-            ]
-            for url in extra_index_urls:
-                cmd.extend(["--extra-index-url", url])
-            result = subprocess.run(cmd, cwd=str(project_root))
-            if result.returncode != 0:
-                return result.returncode
 
         return 0

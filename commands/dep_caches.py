@@ -23,7 +23,7 @@ _TMP_PREFIXES = ("ergo_install_", "ergo_update_", "ergo-npm-", "ergo_npm_")
 def prune_python_dep_caches(project_root: Path, desired_packages: Iterable[str]) -> None:
     """Удаляет из virtual_env/cache копии пакетов вне desired + HTTP/tmp мусор."""
     desired = {canonicalize_name(name) for name in desired_packages if name}
-    _clean_pip_uninstall_leftovers()
+    clean_pip_uninstall_leftovers(project_root)
 
     cache_root = project_root / "virtual_env" / "cache"
     if not cache_root.is_dir():
@@ -60,41 +60,24 @@ def _site_packages_roots() -> List[Path]:
     return roots
 
 
-def _clean_pip_uninstall_leftovers() -> None:
-    """Удаляет leftover pip на Windows: каталоги/файлы с именем, начинающимся на '~'."""
-    leftovers: List[Path] = []
-    for root in _site_packages_roots():
-        for path in root.rglob("~*"):
-            leftovers.append(path)
-
-    if not leftovers:
-        return
-
-    leftovers.sort(key=lambda p: len(p.parts), reverse=True)
+def clean_pip_uninstall_leftovers(project_root: Path) -> None:
+    """Убирает временные каталоги pip только из site-packages окружения проекта."""
+    venv = (project_root / "virtual_env/python").resolve()
     removed = 0
-    failed = 0
-    for path in leftovers:
-        if not path.exists():
+    for root in _site_packages_roots():
+        if not root.resolve().is_relative_to(venv):
             continue
-        try:
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink(missing_ok=True)
-            removed += 1
-        except OSError:
-            failed += 1
-
+        for path in root.glob("~*"):
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+                removed += 1
+            except OSError as exc:
+                print(f"Предупреждение: не удалось удалить временный путь pip {path}: {exc}")
     if removed:
-        print(
-            f"─── Очистка site-packages: удалено {removed} "
-            "временных путей pip (~*)."
-        )
-    if failed:
-        print(
-            f"─── Предупреждение: не удалось удалить {failed} leftover pip "
-            "(файлы заняты процессом - остановите API/worker и повторите)."
-        )
+        print(f"─── Очистка site-packages: удалено {removed} временных путей pip (~*).")
 
 
 def _clean_cache_tmp(tmp_dir: Path) -> None:

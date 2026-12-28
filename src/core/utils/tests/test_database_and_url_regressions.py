@@ -6,6 +6,7 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import include, path, reverse
 from sqlalchemy import literal, select
 
+from core.shared.page_codec import decode_page, is_encoded
 from src.core.utils.auto_api.discovered_urls_cache import _url_fingerprint
 from src.core.utils.database.main import DjangoSAExecutor
 from src.core.utils.models import ParsedPage
@@ -34,6 +35,20 @@ class DatabaseLiteralRegressionTests(TestCase):
 
 
 class ParsedPageSchemaTests(TestCase):
+    def test_orm_accepts_old_body_and_writes_zstandard(self):
+        body = b'<html>legacy</html>' * 1024
+        with connection.cursor() as cursor:
+            cursor.execute('INSERT INTO core_parsed_page (path, body) VALUES (%s, %s)', ['old', body])
+        page = ParsedPage.objects.get(path='old')
+        self.assertEqual(page.body, body)
+        page.save()
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT body FROM core_parsed_page WHERE path = %s', ['old'])
+            stored = bytes(cursor.fetchone()[0])
+        self.assertTrue(is_encoded(stored))
+        self.assertEqual(decode_page(stored), body)
+        self.assertEqual(ParsedPage.objects.get(path='old').body, body)
+
     def test_body_round_trip_and_postgresql_compression(self):
         body = b'<p>test</p>' * 1024
         ParsedPage.objects.create(path='demo/page', body=body)

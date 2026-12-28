@@ -7,10 +7,8 @@
     api install --with loadtest    — ядро + optional Poetry-группа (например locust)
 """
 
-import ast
 import hashlib
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -19,31 +17,20 @@ import tomllib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from packaging.markers import InvalidMarker, Marker
+from packaging.markers import InvalidMarker
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from commands.base import PoetryCommand
+from commands.dep_caches import clean_pip_uninstall_leftovers
+from commands.install_requirements import InstallRequirements
 
 _CORE_LOCK_GROUPS = frozenset({"main"})
 _PIP_BATCH_SIZE = 40
 _PYTHON_DEPS_STAMP_REL = Path("virtual_env/cache/.ergo-python-deps-ok")
 # Инструменты окружения: не в poetry.lock ядра, но нужны для ergoms/poetry/pip.
 _ENV_TOOL_PACKAGES = frozenset({"pip", "setuptools", "wheel", "poetry"})
-# moviepy 2.2.1 объявляет pillow<12.0, хотя с Pillow 12.x обычно работает (см. Zulko/moviepy#2553).
-# Ставим moviepy через --no-deps; runtime-зависимости — вручную, без pillow (конфликт с ядром).
-_NO_DEPS_PACKAGES = frozenset({"moviepy"})
-_NO_DEPS_RUNTIME_DEPS: Dict[str, List[str]] = {
-    "moviepy": [
-        "decorator>=4.0.2,<6.0",
-        "imageio>=2.5,<3.0",
-        "imageio_ffmpeg>=0.2.0",
-        "numpy>=1.25.0",
-        "proglog<=1.0.0",
-        "python-dotenv>=0.10",
-    ],
-}
 
 
 def _jupyter_enabled_from_env(project_root: Path) -> bool:
@@ -108,7 +95,7 @@ def _parse_with_groups(args: Tuple[Any, ...]) -> frozenset[str]:
     return frozenset(groups)
 
 
-class InstallCommand(PoetryCommand):
+class InstallCommand(InstallRequirements, PoetryCommand):
     """
     Устанавливает зависимости ядра через poetry install, затем сканирует
     pyproject.toml всех модулей и доустанавливает недостающие пакеты через pip
@@ -142,9 +129,12 @@ class InstallCommand(PoetryCommand):
         module_configs = self._scan_module_configs(project_root)
         module_only: Dict[str, Any] = {}
         if module_configs:
-            merged_deps, _conflicts = self._merge_dependencies(
-                root_data, module_configs
-            )
+            merged_deps, conflicts = self._merge_dependencies(root_data, module_configs)
+            if conflicts:
+                self._report_conflicts(conflicts)
+                return 1
+            if not self._lock_allows_modules(project_root, merged_deps, extra_groups):
+                return 1
             root_deps = self._get_poetry_deps(root_data)
             module_only = {
                 pkg: constraint
@@ -152,6 +142,7 @@ class InstallCommand(PoetryCommand):
                 if pkg != "python" and pkg not in root_deps
             }
 
+        clean_pip_uninstall_leftovers(project_root)
         if not force:
             unsatisfied = (
                 self._filter_unsatisfied_module_deps(module_only, project_root)
@@ -162,17 +153,13 @@ class InstallCommand(PoetryCommand):
             # Fingerprint не отражает удаление пакета или дрейф версии в venv.
             # Всегда сверяем активные группы lock без запуска poetry install.
             if not unsatisfied and self._core_lock_satisfied(project_root, extra_groups=extra_groups):
+                if not stamp_ok:
+                    rc = self._remove_orphaned_packages(project_root, module_only, extra_groups=extra_groups)
+                    if rc:
+                        return rc
                 self._write_python_deps_stamp(project_root, fingerprint)
-                if stamp_ok:
-                    print(
-                        "─── Зависимости Python уже актуальны "
-                        "(fingerprint совпал) — установка пропущена."
-                    )
-                else:
-                    print(
-                        "─── Зависимости Python уже в окружении "
-                        "(stamp обновлён) — poetry install пропущен."
-                    )
+                reason = "fingerprint совпал" if stamp_ok else "stamp обновлён"
+                print(f"─── Зависимости Python уже актуальны ({reason}) — установка пропущена.")
                 return 0
 
         if extra_groups:
@@ -201,47 +188,31 @@ class InstallCommand(PoetryCommand):
 
         if not module_configs:
             print("Модульных pyproject.toml не найдено.")
+        elif not module_only:
+            print("─── Дополнительных зависимостей модулей (вне ядра) нет.")
         else:
-            merged_deps, conflicts = self._merge_dependencies(root_data, module_configs)
+            to_install = module_only
+            if not force:
+                to_install = self._filter_unsatisfied_module_deps(
+                    module_only, project_root
+                )
 
-            if conflicts:
-                print("\nКонфликты версий (применена более строгая):")
-                for pkg, sources in conflicts.items():
-                    for src, ver in sources.items():
-                        print(f"  {pkg} [{src}]: {ver}")
-
-            root_deps = self._get_poetry_deps(root_data)
-            module_only = {
-                pkg: constraint
-                for pkg, constraint in merged_deps.items()
-                if pkg != "python" and pkg not in root_deps
-            }
-
-            if not module_only:
-                print("─── Дополнительных зависимостей модулей (вне ядра) нет.")
+            if not to_install:
+                print("─── Все модульные пакеты уже установлены.")
             else:
-                to_install = module_only
-                if not force:
-                    to_install = self._filter_unsatisfied_module_deps(
-                        module_only, project_root
-                    )
+                print(
+                    f"\n─── Установка {len(to_install)} пакетов из модулей: "
+                    f"{', '.join(sorted(to_install))}"
+                )
 
-                if not to_install:
-                    print("─── Все модульные пакеты уже установлены.")
-                else:
-                    print(
-                        f"\n─── Установка {len(to_install)} пакетов из модулей: "
-                        f"{', '.join(sorted(to_install))}"
-                    )
+                if force:
+                    self._uninstall_packages(list(to_install.keys()))
 
-                    if force:
-                        self._uninstall_packages(list(to_install.keys()))
-
-                    rc = self._install_module_packages(
-                        project_root, root_data, to_install, extra_groups=extra_groups
-                    )
-                    if rc != 0:
-                        return rc
+                rc = self._install_module_packages(
+                    project_root, root_data, to_install, extra_groups=extra_groups
+                )
+                if rc != 0:
+                    return rc
 
         rc = self._sync_main_lock_versions(project_root, extra_groups=extra_groups)
         if rc != 0:
@@ -344,17 +315,6 @@ class InstallCommand(PoetryCommand):
         if not main_versions:
             print("Предупреждение: poetry.lock ядра не найден или пуст — constraints не применены.")
 
-        regular_deps = {
-            pkg: constraint
-            for pkg, constraint in module_deps.items()
-            if pkg not in _NO_DEPS_PACKAGES
-        }
-        no_deps_packages = {
-            pkg: constraint
-            for pkg, constraint in module_deps.items()
-            if pkg in _NO_DEPS_PACKAGES
-        }
-
         all_sources = self._collect_all_sources(project_root, root_data)
         extra_index_urls = self._collect_extra_index_urls(module_deps, all_sources)
 
@@ -362,91 +322,46 @@ class InstallCommand(PoetryCommand):
         cache_tmp.mkdir(parents=True, exist_ok=True)
         tmp_dir = Path(tempfile.mkdtemp(prefix='ergo_install_', dir=str(cache_tmp)))
         try:
-            if regular_deps:
-                constraints_path = tmp_dir / "core_constraints.txt"
-                requirements_path = tmp_dir / "requirements-modules.txt"
+            constraints_path = tmp_dir / "core_constraints.txt"
+            requirements_path = tmp_dir / "requirements-modules.txt"
 
-                if main_versions:
-                    self._write_core_constraints(constraints_path, main_versions)
+            if main_versions:
+                self._write_core_constraints(constraints_path, main_versions)
 
-                self._write_module_requirements(
-                    requirements_path,
-                    regular_deps,
-                    project_root,
-                    extra_index_urls,
-                )
-
-                cmd: List[str] = [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "install",
-                    "-r",
-                    str(requirements_path),
-                ]
-                if main_versions:
-                    cmd.extend(["-c", str(constraints_path)])
-
-                print(
-                    "Установка модульных пакетов: pip install -r requirements-modules.txt "
-                    "(constraints: poetry.lock ядра)..."
-                )
-                pip_env = os.environ.copy()
-                pip_cache = project_root / 'virtual_env' / 'cache' / 'pip'
-                poetry_cache = project_root / 'virtual_env' / 'cache' / 'poetry'
-                pip_cache.mkdir(parents=True, exist_ok=True)
-                poetry_cache.mkdir(parents=True, exist_ok=True)
-                pip_env['PIP_CACHE_DIR'] = str(pip_cache)
-                pip_env['POETRY_CACHE_DIR'] = str(poetry_cache)
-                result = subprocess.run(cmd, cwd=str(project_root), env=pip_env)
-                if result.returncode != 0:
-                    return result.returncode
-
-            return self._install_no_deps_packages(
+            self._write_module_requirements(
+                requirements_path,
+                module_deps,
                 project_root,
-                no_deps_packages,
                 extra_index_urls,
             )
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    def _install_no_deps_packages(
-        self,
-        project_root: Path,
-        no_deps_packages: Dict[str, Any],
-        extra_index_urls: List[str],
-    ) -> int:
-        if not no_deps_packages:
-            return 0
-
-        for pkg, constraint in sorted(no_deps_packages.items()):
-            req_line = self._to_pip_requirement(pkg, constraint, project_root)
-            runtime_deps = _NO_DEPS_RUNTIME_DEPS.get(pkg, [])
-            if runtime_deps:
-                print(
-                    f"Установка зависимостей {pkg} (без pillow-конфликта metadata): "
-                    f"{', '.join(runtime_deps)}"
-                )
-                result = subprocess.run(
-                    [sys.executable, "-m", "pip", "install", *runtime_deps],
-                    cwd=str(project_root),
-                )
-                if result.returncode != 0:
-                    return result.returncode
-
-            cmd: List[str] = [sys.executable, "-m", "pip", "install", "--no-deps", req_line]
-            for url in extra_index_urls:
-                cmd.extend(["--extra-index-url", url])
+            cmd: List[str] = [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "-r",
+                str(requirements_path),
+            ]
+            if main_versions:
+                cmd.extend(["-c", str(constraints_path)])
 
             print(
-                f"Установка {pkg} без проверки metadata зависимостей "
-                f"(конфликт с версией pillow ядра)..."
+                "Установка модульных пакетов: pip install -r requirements-modules.txt "
+                "(constraints: poetry.lock ядра)..."
             )
-            result = subprocess.run(cmd, cwd=str(project_root))
-            if result.returncode != 0:
-                return result.returncode
+            pip_env = os.environ.copy()
+            pip_cache = project_root / 'virtual_env' / 'cache' / 'pip'
+            poetry_cache = project_root / 'virtual_env' / 'cache' / 'poetry'
+            pip_cache.mkdir(parents=True, exist_ok=True)
+            poetry_cache.mkdir(parents=True, exist_ok=True)
+            pip_env['PIP_CACHE_DIR'] = str(pip_cache)
+            pip_env['POETRY_CACHE_DIR'] = str(poetry_cache)
+            result = subprocess.run(cmd, cwd=str(project_root), env=pip_env)
+            return result.returncode
 
-        return 0
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def _write_core_constraints(self, path: Path, main_versions: Dict[str, str]) -> None:
         path.write_text(
@@ -559,10 +474,6 @@ class InstallCommand(PoetryCommand):
             if missing and self._dependency_closure({canonicalize_name(pkg)}) & missing:
                 unsatisfied[pkg] = constraint
                 continue
-            for dep_line in _NO_DEPS_RUNTIME_DEPS.get(canonicalize_name(pkg), []):
-                if not self._requirement_satisfied(dep_line, installed):
-                    unsatisfied[pkg] = constraint
-                    break
         return unsatisfied
 
     def _requirement_satisfied(self, req_line: str, installed: Dict[str, str]) -> bool:
@@ -577,111 +488,6 @@ class InstallCommand(PoetryCommand):
             return Version(inst_ver) in req.specifier
         except InvalidVersion:
             return False
-
-    @staticmethod
-    def _lock_marker_applies(marker: Optional[str]) -> bool:
-        if not marker:
-            return True
-        try:
-            return Marker(marker).evaluate()
-        except InvalidMarker:
-            return False
-
-    @staticmethod
-    def _parse_lock_marker_value(raw: str) -> str:
-        value = raw.strip()
-        try:
-            parsed = ast.literal_eval(value)
-            if isinstance(parsed, str):
-                return parsed
-        except (SyntaxError, ValueError):
-            pass
-        return value.strip('"')
-
-    def _parse_poetry_lock(
-        self, lock_path: Path, groups: Optional[frozenset] = None
-    ) -> Dict[str, str]:
-        if not lock_path.exists():
-            return {}
-
-        versions: Dict[str, str] = {}
-        current_name: Optional[str] = None
-        current_version: Optional[str] = None
-        current_groups: List[str] = []
-        current_marker: Optional[str] = None
-
-        def _flush() -> None:
-            nonlocal current_name, current_version, current_groups, current_marker
-            if not current_name or not current_version:
-                return
-            if not self._lock_marker_applies(current_marker):
-                current_name = None
-                current_version = None
-                current_groups = []
-                current_marker = None
-                return
-            if groups is None or any(group in groups for group in current_groups):
-                versions[current_name] = current_version
-            current_name = None
-            current_version = None
-            current_groups = []
-            current_marker = None
-
-        for line in lock_path.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped == "[[package]]":
-                _flush()
-                continue
-            if stripped.startswith("name = "):
-                current_name = stripped.split("=", 1)[1].strip().strip('"')
-            elif stripped.startswith("version = "):
-                current_version = stripped.split("=", 1)[1].strip().strip('"')
-            elif stripped.startswith("groups = "):
-                try:
-                    current_groups = ast.literal_eval(stripped.split("=", 1)[1].strip())
-                except (SyntaxError, ValueError):
-                    current_groups = []
-            elif stripped.startswith("markers = "):
-                current_marker = self._parse_lock_marker_value(stripped.split("=", 1)[1])
-
-        _flush()
-        return versions
-
-    def _to_pip_requirement(self, pkg: str, constraint: Any, project_root: Path) -> str:
-        del project_root
-        if isinstance(constraint, str):
-            return f"{pkg}{self._pep508_version(constraint)}"
-        if isinstance(constraint, dict):
-            version = constraint.get("version", "")
-            if version:
-                return f"{pkg}{self._pep508_version(version)}"
-        return pkg
-
-    def _pep508_version(self, constraint: str) -> str:
-        value = constraint.strip()
-        if not value:
-            return ""
-
-        if value.startswith("^"):
-            base = value[1:]
-            major = int(base.split(".", 1)[0])
-            if major == 0:
-                parts = base.split(".")
-                minor = int(parts[1]) if len(parts) > 1 else 0
-                return f">={base},<0.{minor + 1}.0"
-            return f">={base},<{major + 1}.0.0"
-
-        if value.startswith("~"):
-            base = value[1:]
-            parts = base.split(".")
-            if len(parts) >= 2:
-                return f">={base},<{parts[0]}.{int(parts[1]) + 1}.0"
-            return f">={base}"
-
-        if re.match(r"^[<>=!~]", value):
-            return value
-
-        return f"=={value}"
 
     def _collect_extra_index_urls(
         self, module_deps: dict, all_sources: List[dict]
@@ -734,11 +540,6 @@ class InstallCommand(PoetryCommand):
         roots.update(_ENV_TOOL_PACKAGES)
         for pkg in module_only:
             roots.add(canonicalize_name(pkg))
-            for dep_line in _NO_DEPS_RUNTIME_DEPS.get(pkg, []):
-                try:
-                    roots.add(canonicalize_name(Requirement(dep_line).name))
-                except Exception:
-                    continue
 
         return self._dependency_closure(roots)
 
@@ -853,9 +654,6 @@ class InstallCommand(PoetryCommand):
             print(f"Ошибка чтения {path}: {e}")
             return None
 
-    def _get_poetry_deps(self, data: dict) -> dict:
-        return data.get("tool", {}).get("poetry", {}).get("dependencies", {})
-
     def _scan_module_configs(self, project_root: Path) -> List[Tuple[str, dict]]:
         from src.core.utils.module_registry import get_installed_module_names
 
@@ -898,42 +696,3 @@ class InstallCommand(PoetryCommand):
                 for source in data.get("tool", {}).get("poetry", {}).get("source", []):
                     seen.setdefault(source["name"], source)
         return list(seen.values())
-
-    def _merge_dependencies(
-        self,
-        root_data: dict,
-        module_configs: List[Tuple[str, dict]],
-    ) -> Tuple[dict, dict]:
-        root_deps = self._get_poetry_deps(root_data)
-        merged: Dict[str, Any] = dict(root_deps)
-        conflicts: Dict[str, Dict[str, Any]] = {}
-
-        for module_name, module_deps in module_configs:
-            for pkg, constraint in module_deps.items():
-                if pkg == "python":
-                    continue
-                if pkg not in merged:
-                    merged[pkg] = constraint
-                elif merged[pkg] != constraint:
-                    if pkg not in conflicts:
-                        conflicts[pkg] = {"(текущее)": merged[pkg]}
-                    conflicts[pkg][module_name] = constraint
-                    merged[pkg] = self._resolve_conflict(merged[pkg], constraint)
-
-        return merged, conflicts
-
-    def _resolve_conflict(self, a: Any, b: Any) -> Any:
-        if isinstance(a, dict) and not isinstance(b, dict):
-            return a
-        if isinstance(b, dict) and not isinstance(a, dict):
-            return b
-        try:
-            return a if self._lower_ver(str(a)) >= self._lower_ver(str(b)) else b
-        except Exception:
-            return a
-
-    def _lower_ver(self, constraint: str) -> tuple:
-        match = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", constraint)
-        if match:
-            return tuple(int(part or 0) for part in match.groups())
-        return (0, 0, 0)

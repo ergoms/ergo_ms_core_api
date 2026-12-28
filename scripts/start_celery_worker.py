@@ -387,6 +387,13 @@ def main() -> int:
     if opts.verbose:
         os.environ['ERGO_CELERY_STARTUP_VERBOSE'] = 'true'
 
+    # У старых модульных unit-файлов нет User=. Не оставляем воркер и его
+    # файлы кэша под root. В контейнерах пользователя определяет образ.
+    if module_name and not _is_cluster_agent() and not os.getenv('ERGO_DOCKER_SERVICE_NAME'):
+        from lifecycle.host.privilege import drop_to_project_owner
+
+        drop_to_project_owner(PROJECT_ROOT)
+
     log = setup_celery_script_logging('celery')
     config = load_workers_config()
     workers_config = config.get('workers', {})

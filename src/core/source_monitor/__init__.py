@@ -3,6 +3,7 @@
 Namespace и source_id задаёт модуль. Имён установленных модулей здесь нет.
 """
 
+from .inspection import inspect_worker_tasks
 from .runs import (
     attach,
     claim,
@@ -28,6 +29,7 @@ __all__ = [
     'claim',
     'claimed_ids',
     'claimed_task_ids',
+    'inspect_worker_tasks',
     'is_claimed',
     'prune_finished',
     'read_snapshot',
