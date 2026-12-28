@@ -7,11 +7,14 @@ from math import ceil
 SEARCH_ID_LIMIT = 1000
 
 
-def page_from_request(request, *, default_page_size: int, max_page_size: int) -> tuple[int, int]:
+def page_from_request(
+    request, *, default_page_size: int, max_page_size: int,
+    page_param: str = 'page', size_param: str = 'page_size',
+) -> tuple[int, int]:
     """page и page_size запроса, не шире лимита поиска и пагинации списка."""
     params = getattr(request, 'query_params', None)
-    raw_page = params.get('page') if params is not None else None
-    raw_size = params.get('page_size') if params is not None else None
+    raw_page = params.get(page_param) if params is not None else None
+    raw_size = params.get(size_param) if params is not None else None
     try:
         page_number = int(raw_page or 1)
     except (TypeError, ValueError):
@@ -25,37 +28,31 @@ def page_from_request(request, *, default_page_size: int, max_page_size: int) ->
     return page_number, size
 
 
-def take_prefetched_search_page(paginator, queryset, request, view):
-    """Страница, уже полученная из поиска: не режем queryset второй раз.
+def set_page_bounds(paginator, request, total: int, *, prefetched: bool) -> None:
+    """У готовой страницы поиска сохраняем фактический номер для повторного запроса клиента."""
+    number, size = page_from_request(
+        request,
+        default_page_size=paginator.page_size,
+        max_page_size=paginator.max_page_size,
+        page_param=paginator.page_query_param,
+        size_param=paginator.page_size_query_param,
+    )
+    pages = max(1, ceil(total / size))
+    if not prefetched:
+        number = min(number, pages)
+    paginator.total_count = total
+    paginator.has_next = number < pages
+    paginator.has_previous = number > 1
+    paginator.page_number = number
+    paginator.page_size = size
+    paginator.total_pages = pages
+    paginator.request = request
 
-    View ставит ``_search_total`` — полное число совпадений, а queryset содержит
-    только id текущей страницы. Возвращает None, если поиск страницу не готовил.
-    """
-    if view is None:
-        return None
+
+def take_prefetched_search_page(paginator, queryset, request, view):
+    """Поиск вернул только id этой страницы. Повторный срез потерял бы результаты."""
     total = getattr(view, '_search_total', None)
     if total is None:
         return None
-
-    try:
-        page_size = int(request.query_params.get(paginator.page_size_query_param, paginator.page_size))
-    except (TypeError, ValueError):
-        page_size = paginator.page_size
-    page_size = max(1, min(page_size, paginator.max_page_size))
-
-    try:
-        page_number = int(request.query_params.get(paginator.page_query_param, 1))
-    except (TypeError, ValueError):
-        page_number = 1
-    page_number = max(1, page_number)
-
-    total_count = int(total)
-    total_pages = max(1, ceil(total_count / page_size)) if total_count else 1
-    paginator.total_count = total_count
-    paginator.has_next = page_number < total_pages
-    paginator.has_previous = page_number > 1
-    paginator.page_number = page_number
-    paginator.page_size = page_size
-    paginator.total_pages = total_pages
-    paginator.request = request
+    set_page_bounds(paginator, request, int(total), prefetched=True)
     return list(queryset)

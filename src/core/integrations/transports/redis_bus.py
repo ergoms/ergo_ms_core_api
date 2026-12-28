@@ -17,10 +17,19 @@ import logging
 import threading
 from datetime import date, datetime
 from typing import Any, Callable
+from uuid import uuid4
 
 from django.conf import settings
 
 from src.core.integrations.exceptions import BridgePayloadError
+from src.core.integrations.module_contracts import (
+    ADP_FILTER_GRANTED_ROLE_GROUP_IDS,
+    ADP_PERMISSION_CHECK,
+    ADP_SESSION_SCOPED_DENIED_PERMISSIONS,
+    ADP_SESSION_SCOPED_MODULE_PERMISSIONS,
+    MENU_CAN_SEE_ITEM,
+    MENU_PREPARE_VISIBILITY,
+)
 
 from .payload import jsonable_value, prepare_incoming_kwargs, prepare_outgoing_kwargs
 from .user_identity import is_user_like
@@ -29,6 +38,17 @@ logger = logging.getLogger('integrations.bridge.redis')
 
 _CHANNEL_PREFIX = 'ergo:bridge:events:'
 _listener_lock = threading.Lock()
+
+# Ответ на эти проверки нужен вызывающему коду прямо в emit.
+# Обработчики pub/sub не могут добавить свой голос к уже возвращённому результату.
+_LOCAL_QUERIES = frozenset({
+    ADP_FILTER_GRANTED_ROLE_GROUP_IDS,
+    ADP_PERMISSION_CHECK,
+    ADP_SESSION_SCOPED_DENIED_PERMISSIONS,
+    ADP_SESSION_SCOPED_MODULE_PERMISSIONS,
+    MENU_CAN_SEE_ITEM,
+    MENU_PREPARE_VISIBILITY,
+})
 
 
 def _jsonable(value: Any) -> Any:
@@ -101,6 +121,7 @@ class RedisEventBus:
     """Local handlers + Redis pub/sub fan-out."""
 
     def __init__(self) -> None:
+        self._origin = uuid4().hex
         self._subscribers: dict[str, list[Callable[..., Any]]] = {}
         self._lock = threading.RLock()
         self._listener_started = False
@@ -143,7 +164,8 @@ class RedisEventBus:
                 )
                 results.append(None)
 
-        self._publish(event, payload)
+        if event not in _LOCAL_QUERIES:
+            self._publish(event, payload)
         return results
 
     def reset(self) -> None:
@@ -160,12 +182,10 @@ class RedisEventBus:
                 {
                     'event': event,
                     'payload': _event_payload_for_redis(payload),
-                    'origin': id(self),
+                    'origin': self._origin,
                 }
             )
             client.publish(f'{_CHANNEL_PREFIX}{event}', body)
-            # также общий канал для подписки «на всё»
-            client.publish(f'{_CHANNEL_PREFIX}*', body)
         except BridgePayloadError:
             raise
         except Exception:
@@ -211,6 +231,9 @@ class RedisEventBus:
                     break
                 if message is None or message.get('type') not in ('pmessage', 'message'):
                     continue
+                # Старые отправители дублируют событие в канал с буквальной звёздочкой.
+                if message.get('channel') == f'{_CHANNEL_PREFIX}*':
+                    continue
                 raw = message.get('data')
                 if not isinstance(raw, str):
                     continue
@@ -218,16 +241,20 @@ class RedisEventBus:
                     data = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(data, dict):
+                    continue
                 event = data.get('event')
                 payload = data.get('payload') or {}
                 origin = data.get('origin')
-                if origin == id(self):
+                if origin == self._origin:
                     # своё же сообщение — локальные handlers уже отработали в emit
                     continue
-                if not event or not isinstance(payload, dict):
+                if not isinstance(event, str) or event in _LOCAL_QUERIES or not isinstance(payload, dict):
                     continue
                 with self._lock:
                     handlers = list(self._subscribers.get(event, []))
+                if not handlers:
+                    continue
                 incoming = prepare_incoming_kwargs(payload)
                 for handler in handlers:
                     try:

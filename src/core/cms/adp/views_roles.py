@@ -126,20 +126,7 @@ class RoleDetailView(BaseAPIViewGlobalAdminMixin, BaseAPIView):
         """Обновить роль"""
         try:
             role = Role.objects.get(id=role_id)
-            payload = request.data.copy()
-            
-            # Нельзя отключать системный статус роли
-            if role.is_system and 'is_system' in payload:
-                incoming_flag = payload.get('is_system')
-                normalized = str(incoming_flag).lower() in ('1', 'true', 'yes')
-                if not normalized:
-                    return Response(
-                        {'error': _('Нельзя изменить системный статус роли')},
-                        status=status.HTTP_400_BAD_REQUEST
-                    )
-                payload.pop('is_system')
-            
-            serializer = RoleSerializer(role, data=payload, partial=True)
+            serializer = RoleSerializer(role, data=request.data, partial=True)
             if serializer.is_valid():
                 serializer.save()
                 audit_log('role.updated', request=request, severity='security',

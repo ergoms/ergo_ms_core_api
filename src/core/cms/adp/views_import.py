@@ -12,8 +12,7 @@ from rest_framework.response import Response
 
 from src.core.cms.adp.services.import_users_passwords import (
     ImportPasswordsAccessError,
-    build_passwords_excel,
-    consume_import_passwords,
+    build_import_passwords_download,
     is_passwords_download_available,
 )
 from src.core.cms.adp.services.import_users_welcome import (
@@ -223,7 +222,10 @@ class ImportUsersTaskStatusView(BaseAPIViewGlobalAdminMixin):
             )
 
         # Получаем индекс последнего лога для накопления
-        last_log_index = int(request.query_params.get('last_log_index', 0))
+        try:
+            last_log_index = max(0, int(request.query_params.get('last_log_index', 0)))
+        except (ValueError, TypeError):
+            last_log_index = 0
         
         if task.state == 'PENDING':
             response = {
@@ -267,7 +269,7 @@ class ImportUsersTaskStatusView(BaseAPIViewGlobalAdminMixin):
                 'created': result.get('created', 0),
                 'skipped': result.get('skipped', 0),
                 'progress': 100,
-                'status': _('Завершено'),
+                'status': _('Ошибка') if result.get('success') is False else _('Завершено'),
                 'result': result,
                 'passwords_available': is_passwords_download_available(task_id, request.user),
             }
@@ -334,16 +336,16 @@ class ImportUsersPasswordsDownloadView(BaseAPIViewGlobalAdminMixin):
     )
     def get(self, request, task_id):
         try:
-            entries = consume_import_passwords(task_id, request.user)
+            excel_bytes = build_import_passwords_download(task_id, request.user)
         except ImportPasswordsAccessError as exc:
             return Response({'error': exc.message}, status=exc.status_code)
 
-        excel_bytes = build_passwords_excel(entries)
         timestamp = timezone.now().strftime('%Y%m%d-%H%M')
         filename = _safe_content_disposition_filename(f'import-users-passwords-{timestamp}') + '.xlsx'
         response = HttpResponse(
             excel_bytes,
             content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         )
+        response['Cache-Control'] = 'private, no-store'
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response

@@ -99,7 +99,6 @@ def _append_skip(
 ):
     logger.warning(message)
     log_entry = {'level': 'warn', 'message': message}
-    results['logs'].append(log_entry)
     accumulated_logs.append(log_entry)
     results['skipped'] += 1
     progress = int((index + 1) / total_rows * 100)
@@ -185,7 +184,6 @@ def import_users_task(
             'created': 0,
             'skipped': 0,
             'errors': [],
-            'logs': [],
             'emails_sent': 0,
             'emails_failed': 0,
             'emails_skipped_no_email': 0,
@@ -318,7 +316,6 @@ def import_users_task(
                     )
                     logger.info('Создан пользователь ID=%s', user.id)
                     log_entry = {'level': 'success', 'message': success_msg}
-                    results['logs'].append(log_entry)
                     accumulated_logs.append(log_entry)
 
                 except Exception as e:
@@ -326,7 +323,6 @@ def import_users_task(
                     logger.error(error_msg, exc_info=True)
                     results['errors'].append(error_msg)
                     log_entry = {'level': 'error', 'message': error_msg}
-                    results['logs'].append(log_entry)
                     accumulated_logs.append(log_entry)
 
                 if _should_update_progress(index, total_rows):
@@ -363,7 +359,6 @@ def import_users_task(
                         f'но письмо не отправлено'
                     )
                     log_entry = {'level': 'warn', 'message': warn_msg}
-                    results['logs'].append(log_entry)
                     accumulated_logs.append(log_entry)
                     if email_error:
                         logger.warning(
@@ -410,7 +405,7 @@ def import_users_task(
             'skipped': results['skipped'],
             'total': total_rows,
             'errors': results['errors'],
-            'logs': results['logs'],
+            'logs': accumulated_logs,
             'passwords_available': passwords_available,
             'emails_sent': results['emails_sent'],
             'emails_failed': results['emails_failed'],
@@ -424,6 +419,7 @@ def import_users_task(
         return {
             'success': False,
             'error': error_msg,
+            'initiated_by_user_id': initiated_by_user_id,
             'created': 0,
             'skipped': 0,
             'total': 0,

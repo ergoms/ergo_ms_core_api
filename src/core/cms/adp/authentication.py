@@ -31,7 +31,8 @@ def _jwt_claims_mode() -> bool:
     from django.conf import settings
 
     mode = (getattr(settings, 'MODULE_AUTH_MODE', 'orm') or 'orm').strip().lower()
-    return mode == 'jwt_claims'
+    role = (getattr(settings, 'ERGO_PROCESS_ROLE', '') or '').strip().lower()
+    return role.startswith('module:') and mode == 'jwt_claims'
 
 
 def _as_uuid(value):

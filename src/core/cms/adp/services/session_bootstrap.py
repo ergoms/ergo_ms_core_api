@@ -3,8 +3,6 @@
 from django.conf import settings
 from django.contrib.auth import get_user_model
 
-User = get_user_model()
-
 from src.core.cms.adp.menu.menu_cache import get_user_menu_payload
 from src.core.cms.adp.models import UserProfile
 from src.core.cms.adp.serializers import (
@@ -14,18 +12,10 @@ from src.core.cms.adp.serializers import (
 )
 from src.core.cms.adp.services.permissions import PermissionService
 from src.core.cms.adp.services.permissions_snapshot_cache import get_user_permissions_payload
-from src.core.settings.models import UserAvatar
+from src.core.settings.services.user_avatar import get_user_avatar_url
 from src.config.version import get_system_version
 
-
-def _get_user_avatar_url(user) -> str | None:
-    try:
-        avatar = user.avatar
-    except UserAvatar.DoesNotExist:
-        avatar = None
-    if avatar and avatar.image:
-        return avatar.image.url
-    return None
+User = get_user_model()
 
 
 def build_realtime_config_payload() -> dict:
@@ -75,28 +65,27 @@ def build_site_theme_payload(user):
 
 def build_session_bootstrap_payload(user, session_claims=None) -> dict:
     """Агрегированные данные для холодного старта клиента."""
+    return build_session_bootstrap_by_id(user.pk, session_claims=session_claims)
+
+
+def build_session_bootstrap_by_id(user_id, session_claims=None) -> dict:
+    """Загружаем пользователя с аватаром одной выборкой, в том числе при refresh."""
     user = (
         User.objects
         .select_related('avatar')
-        .filter(pk=user.pk)
+        .filter(pk=user_id)
         .first()
     )
+    if user is None:
+        return {}
 
     return {
         'user': CMSUserMenuSerializer(user).data,
-        'menu': (
-            get_user_menu_payload(user, session_claims=session_claims)
-            if user is not None
-            else {'menu_items': [], 'separators': []}
-        ),
-        'profile': _serialize_profile(user) if user is not None else {},
-        'avatar_url': _get_user_avatar_url(user) if user is not None else None,
+        'menu': get_user_menu_payload(user, session_claims=session_claims),
+        'profile': _serialize_profile(user),
+        'avatar_url': get_user_avatar_url(user),
         'access_to_panel': PermissionService.can_access_admin_panel(user),
-        'permissions': (
-            build_permissions_snapshot_payload(user, session_claims=session_claims)
-            if user is not None
-            else None
-        ),
+        'permissions': build_permissions_snapshot_payload(user, session_claims=session_claims),
         'realtime': build_realtime_config_payload(),
         'system_version': get_system_version(),
         'site_theme': build_site_theme_payload(user),

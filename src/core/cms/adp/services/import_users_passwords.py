@@ -9,17 +9,17 @@ import tempfile
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.utils.translation import gettext as _
-
-User = get_user_model()
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 from src.core.cms.adp.services.permissions import PermissionService
 from src.core.utils.secret_box import decrypt_bytes, encrypt_bytes
+
+User = get_user_model()
 
 # TTL кэша паролей импорта (после истечения файл удаляется).
 STORAGE_TTL_SECONDS = 6 * 60 * 60
@@ -59,7 +59,7 @@ def _legacy_payload_path(task_id: str) -> Path:
     return _storage_dir() / f'{_validate_task_id(task_id)}.json'
 
 
-def _read_payload(task_id: str) -> Optional[dict[str, Any]]:
+def _read_payload(task_id: str) -> tuple[Path, dict[str, Any]] | None:
     enc_path = _payload_path(task_id)
     legacy_path = _legacy_payload_path(task_id)
 
@@ -74,7 +74,9 @@ def _read_payload(task_id: str) -> Optional[dict[str, Any]]:
                 enc_path.unlink(missing_ok=True)
                 return None
             payload = json.loads(raw.decode('utf-8'))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        except FileNotFoundError:
+            return None
+        except (json.JSONDecodeError, UnicodeDecodeError):
             enc_path.unlink(missing_ok=True)
             return None
     elif legacy_path.is_file():
@@ -82,7 +84,9 @@ def _read_payload(task_id: str) -> Optional[dict[str, Any]]:
         try:
             with legacy_path.open('r', encoding='utf-8') as handle:
                 payload = json.load(handle)
-        except (OSError, json.JSONDecodeError):
+        except FileNotFoundError:
+            return None
+        except (json.JSONDecodeError, UnicodeDecodeError):
             legacy_path.unlink(missing_ok=True)
             return None
 
@@ -103,7 +107,7 @@ def _read_payload(task_id: str) -> Optional[dict[str, Any]]:
         except (TypeError, ValueError):
             pass
 
-    return payload
+    return path, payload
 
 
 def store_import_passwords(
@@ -148,42 +152,47 @@ def _user_can_access_payload(user: User, payload: dict[str, Any]) -> bool:
 
 
 def is_passwords_download_available(task_id: str, user: User) -> bool:
-    payload = _read_payload(task_id)
-    if not payload:
+    stored = _read_payload(task_id)
+    if not stored:
         return False
-    entries = payload.get('entries') or []
-    if not entries:
-        return False
-    return _user_can_access_payload(user, payload)
+    _, payload = stored
+    return bool(payload.get('entries')) and _user_can_access_payload(user, payload)
 
 
-def consume_import_passwords(task_id: str, user: User) -> list[dict[str, str]]:
-    enc_path = _payload_path(task_id)
-    legacy_path = _legacy_payload_path(task_id)
-    payload = _read_payload(task_id)
-    if not payload:
-        raise ImportPasswordsAccessError(
-            _('Файл с паролями недоступен или уже был скачан.'),
-            status_code=410,
-        )
+def _unavailable() -> ImportPasswordsAccessError:
+    return ImportPasswordsAccessError(
+        _('Файл с паролями недоступен или уже был скачан.'),
+        status_code=410,
+    )
+
+
+def build_import_passwords_download(task_id: str, user: User) -> bytes:
+    stored = _read_payload(task_id)
+    if not stored:
+        raise _unavailable()
+    path, payload = stored
     if not _user_can_access_payload(user, payload):
         raise ImportPasswordsAccessError(
             _('Недостаточно прав для скачивания паролей.'),
             status_code=403,
         )
 
-    entries = payload.get('entries') or []
+    entries = payload.get('entries')
     if not entries:
-        enc_path.unlink(missing_ok=True)
-        legacy_path.unlink(missing_ok=True)
-        raise ImportPasswordsAccessError(
-            _('Файл с паролями недоступен или уже был скачан.'),
-            status_code=410,
-        )
+        _legacy_payload_path(task_id).unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
+        raise _unavailable()
 
-    enc_path.unlink(missing_ok=True)
-    legacy_path.unlink(missing_ok=True)
-    return entries
+    # Пока сборка может завершиться ошибкой, исходные данные нужны для повтора.
+    content = build_passwords_excel(entries)
+    if path.suffix == '.enc':
+        _legacy_payload_path(task_id).unlink(missing_ok=True)
+    try:
+        # Из параллельных запросов файл отдаёт только тот, кто удалил источник.
+        path.unlink()
+    except FileNotFoundError as exc:
+        raise _unavailable() from exc
+    return content
 
 
 def build_passwords_excel(entries: list[dict[str, str]]) -> bytes:

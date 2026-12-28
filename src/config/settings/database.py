@@ -10,6 +10,7 @@ import sys
 
 from src.config.settings.base import SYSTEM_DIR, RESOURCES_DIR
 from src.config.env import env
+from src.config.ergo_runtime import current_ergo_env
 
 from src.core.utils.database.config_manager import DjangoDatabaseConfigLoader
 
@@ -36,6 +37,8 @@ try:
     DATABASES = db_loader.load_config()
     logger.info(f"Загружено {len(DATABASES)} конфигураций БД: {', '.join(DATABASES.keys())}")
 except Exception as e:
+    if current_ergo_env() == 'production':
+        raise
     logger.error(f"Критическая ошибка при загрузке БД: {str(e)}")
     # Fallback на SQLite
     DATABASES = {

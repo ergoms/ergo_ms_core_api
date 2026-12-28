@@ -120,6 +120,7 @@ class ComposeRegistrationInvitationTests(SimpleTestCase):
                     subject='Тема модуля',
                     body='Тело модуля',
                     html_body='<p>HTML</p>',
+                    from_display_name='Служба приглашений',
                 ),
             ),
             patch(
@@ -140,4 +141,5 @@ class ComposeRegistrationInvitationTests(SimpleTestCase):
             body='Тело модуля',
             recipients=['guest@example.test'],
             html_body='<p>HTML</p>',
+            from_display_name='Служба приглашений',
         )

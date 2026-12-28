@@ -14,6 +14,7 @@ from src.core.cms.adp.menu.user_menu_builder import build_user_menu_items
 from src.core.cms.adp.middleware.permission_request_cache import get_request_permission_cache
 from src.core.cms.adp.services.permissions import PermissionService
 from src.core.integrations.session_context import session_claims_key_part
+from src.core.integrations.transports.http import groups_complete
 
 logger = logging.getLogger('core.cms.adp.menu')
 
@@ -70,22 +71,24 @@ def _menu_cache_key(user, session_claims=None) -> str:
     )
 
 
-def get_active_menu_separators(user=None, session_claims=None) -> list[dict]:
+def get_active_menu_separators(user=None, session_claims=None, *, checker=None) -> list[dict]:
     separators = (
         MenuSeparator.objects.filter(is_active=True)
         .prefetch_related('allowed_roles', 'allowed_role_groups')
         .order_by('before_order')
     )
     if user is not None:
-        checker = MenuAccessChecker(user, session_claims=session_claims)
+        if checker is None:
+            checker = MenuAccessChecker(user, session_claims=session_claims)
         separators = [sep for sep in separators if checker.can_see_separator(sep)]
     return MenuSeparatorSerializer(separators, many=True).data
 
 
 def _build_user_menu_payload(user, session_claims=None) -> dict:
+    checker = MenuAccessChecker(user, session_claims=session_claims)
     return {
-        'menu_items': build_user_menu_items(user, session_claims=session_claims),
-        'separators': get_active_menu_separators(user, session_claims=session_claims),
+        'menu_items': build_user_menu_items(user, session_claims=session_claims, checker=checker),
+        'separators': get_active_menu_separators(user, session_claims=session_claims, checker=checker),
     }
 
 
@@ -101,5 +104,6 @@ def get_user_menu_payload(user, session_claims=None) -> dict:
         return cached
 
     payload = _build_user_menu_payload(user, session_claims=session_claims)
-    cache.set(cache_key, payload, timeout=ttl)
+    if groups_complete():
+        cache.set(cache_key, payload, timeout=ttl)
     return payload

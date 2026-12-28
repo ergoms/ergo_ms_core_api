@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 
 from src.config.paths import CACHE_DIR
-from src.config.settings.base import DJANGO_CORE_DIR, MODULES_DIR, SYSTEM_DIR
+from src.config.settings.base import SYSTEM_DIR
 from src.core.cms.scripts import (
     build_module_url_prefixes,
     build_route_name_to_path_index,
@@ -23,55 +23,23 @@ logger = logging.getLogger('utils')
 CACHE_FILE = CACHE_DIR / 'client_routes_index.bin'
 
 
-def _max_mtime_routes_js(root: Path) -> float:
-    max_mtime = 0.0
+def _source_version(path: Path) -> list:
     try:
-        for pattern in ('routes.js',):
-            for path in root.rglob(pattern):
-                if path.is_file() and 'node_modules' not in path.parts:
-                    try:
-                        max_mtime = max(max_mtime, path.stat().st_mtime)
-                    except OSError:
-                        pass
+        stat = path.stat()
+        return [str(path), stat.st_mtime_ns, stat.st_size]
     except OSError:
-        pass
-    return max_mtime
+        return [str(path), None, None]
 
 
 def _get_fingerprint() -> dict:
-    result = {}
-    core_config = SYSTEM_DIR / 'core' / 'client' / 'src' / 'config' / 'routes.js'
-    if core_config.exists():
-        try:
-            result['core_routes_js'] = core_config.stat().st_mtime
-        except OSError:
-            result['core_routes_js'] = 0
-    else:
-        result['core_routes_js'] = 0
-
-    # Версия парсера: смена scripts.py должна инвалидировать кэш
-    scripts_path = SYSTEM_DIR / 'core' / 'api' / 'src' / 'core' / 'cms' / 'scripts.py'
-    try:
-        result['scripts_py'] = scripts_path.stat().st_mtime if scripts_path.exists() else 0
-    except OSError:
-        result['scripts_py'] = 0
-
-    for name, path in (('core', DJANGO_CORE_DIR), ('modules', MODULES_DIR)):
-        p = Path(path)
-        if p.exists():
-            try:
-                result[f'{name}_dir'] = p.stat().st_mtime
-                result[f'{name}_routes'] = _max_mtime_routes_js(p)
-            except OSError:
-                result[f'{name}_dir'] = 0
-                result[f'{name}_routes'] = 0
-        else:
-            result[f'{name}_dir'] = 0
-            result[f'{name}_routes'] = 0
-
-    discoverer = ModuleDiscoverer()
-    result['route_modules_count'] = len(discoverer.discover_client_route_modules())
-    return result
+    # Тот же набор файлов, который читает discover_client_routes_catalog.
+    # Сравнение каждого пути замечает и замену модуля, и правки более старого файла.
+    routes = ModuleDiscoverer().discover_client_route_modules()
+    return {
+        'config': _source_version(SYSTEM_DIR / 'core' / 'client' / 'src' / 'config' / 'routes.js'),
+        'parser': _source_version(Path(__file__).with_name('scripts.py')),
+        'routes': {name: _source_version(Path(path)) for name, path in routes.items()},
+    }
 
 
 def _is_cache_valid(cached: dict) -> bool:
@@ -106,68 +74,43 @@ def _build_cache_payload() -> dict:
     }
 
 
-def get_client_routes_index(*, use_cache: bool = True) -> dict[str, str]:
+def _load_payload(use_cache: bool) -> dict:
     if use_cache:
         cached = read_bin_cache(CACHE_FILE)
         if _is_cache_valid(cached):
-            return dict(cached['data'])
-
+            return cached
     payload = _build_cache_payload()
     if use_cache:
         write_bin_cache(CACHE_FILE, payload)
-        logger.debug('Кэш client routes index обновлён (%s путей)', len(payload['data']))
-    return dict(payload['data'])
+        logger.debug('Кэш client routes обновлён (%s путей)', len(payload['data']))
+    return payload
+
+
+def get_client_routes_index(*, use_cache: bool = True) -> dict[str, str]:
+    return dict(_load_payload(use_cache)['data'])
 
 
 def get_client_routes_catalog(*, use_cache: bool = True) -> dict[str, dict[str, str]]:
-    if use_cache:
-        cached = read_bin_cache(CACHE_FILE)
-        if _is_cache_valid(cached):
-            return {
-                path: dict(entry)
-                for path, entry in cached['catalog'].items()
-            }
-
-    payload = _build_cache_payload()
-    if use_cache:
-        write_bin_cache(CACHE_FILE, payload)
-        logger.debug('Кэш client routes catalog обновлён (%s путей)', len(payload['catalog']))
-    return {
-        path: dict(entry)
-        for path, entry in payload['catalog'].items()
-    }
+    return {path: dict(entry) for path, entry in _load_payload(use_cache)['catalog'].items()}
 
 
 def get_client_route_name_index(*, use_cache: bool = True) -> dict[str, str]:
     """route_name → path для сопоставления пунктов меню с URL-политиками."""
-    if use_cache:
-        cached = read_bin_cache(CACHE_FILE)
-        if _is_cache_valid(cached):
-            return dict(cached['by_route_name'])
+    return dict(_load_payload(use_cache)['by_route_name'])
 
-    payload = _build_cache_payload()
-    if use_cache:
-        write_bin_cache(CACHE_FILE, payload)
-    return dict(payload['by_route_name'])
+
+def _prefixes(payload: dict) -> dict[str, list[str]]:
+    return {name: list(paths) for name, paths in payload['module_prefixes'].items()}
 
 
 def get_module_url_prefixes(*, use_cache: bool = True) -> dict[str, list[str]]:
-    """module_name → список URL-префиксов (`/impuls-analysis`)."""
-    if use_cache:
-        cached = read_bin_cache(CACHE_FILE)
-        if _is_cache_valid(cached):
-            return {
-                module_name: list(prefixes)
-                for module_name, prefixes in cached['module_prefixes'].items()
-            }
+    return _prefixes(_load_payload(use_cache))
 
-    payload = _build_cache_payload()
-    if use_cache:
-        write_bin_cache(CACHE_FILE, payload)
-    return {
-        module_name: list(prefixes)
-        for module_name, prefixes in payload['module_prefixes'].items()
-    }
+
+def get_menu_route_maps() -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Обе карты для проверок меню должны относиться к одной версии маршрутов."""
+    payload = _load_payload(True)
+    return dict(payload['by_route_name']), _prefixes(payload)
 
 
 def invalidate_client_routes_index_cache() -> None:

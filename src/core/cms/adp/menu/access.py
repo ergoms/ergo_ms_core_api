@@ -52,13 +52,9 @@ class MenuAccessChecker:
     def _ensure_route_maps(self) -> None:
         if self._route_name_to_path is not None:
             return
-        from src.core.cms.client_routes_cache import (
-            get_client_route_name_index,
-            get_module_url_prefixes,
-        )
+        from src.core.cms.client_routes_cache import get_menu_route_maps
 
-        self._route_name_to_path = get_client_route_name_index()
-        self._module_url_prefixes = get_module_url_prefixes()
+        self._route_name_to_path, self._module_url_prefixes = get_menu_route_maps()
 
     def _passes_role_acl(self, obj) -> bool:
         """is_admin_only / allowed_roles / allowed_role_groups (пустые M2M = всем)."""

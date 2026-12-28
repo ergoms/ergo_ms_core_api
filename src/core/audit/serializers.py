@@ -1,3 +1,5 @@
+from functools import cached_property
+
 from rest_framework import serializers
 
 from . import catalog
@@ -29,18 +31,15 @@ class _AuditCatalogMixin(serializers.Serializer):
     category_label = serializers.SerializerMethodField()
     icon = serializers.SerializerMethodField()
 
+    @cached_property
     def _catalog(self):
-        cache = getattr(self, '_catalog_cache', None)
-        if cache is None:
-            cache = catalog.get_catalog()
-            self._catalog_cache = cache
-        return cache
+        return catalog.get_catalog()
 
     def _section(self, obj):
-        return self._catalog().get(obj.source_module or '')
+        return self._catalog.get(obj.source_module or '')
 
     def _spec(self, obj):
-        return catalog.get_action_spec(obj.source_module or '', obj.action or '')
+        return catalog.get_action_spec(obj.source_module or '', obj.action or '', catalog_data=self._catalog)
 
     def get_actor_ref(self, obj):
         actor = obj.actor

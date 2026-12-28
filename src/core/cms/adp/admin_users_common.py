@@ -22,7 +22,7 @@ from src.core.cms.adp.services.user_deletion import (
     revoke_user_auth,
 )
 from src.core.search.mixins import parse_search_pagination
-from src.core.settings.models import UserAvatar
+from src.core.settings.services.user_avatar import get_user_avatar_url
 from src.core.utils.methods import generate_secure_random_password
 
 User = get_user_model()
@@ -39,16 +39,6 @@ class _AdminUserTargetMixin:
         if select_related:
             qs = qs.select_related('adp_profile')
         return qs.first()
-
-
-def _get_user_avatar_url(user):
-    try:
-        avatar = user.avatar
-    except UserAvatar.DoesNotExist:
-        avatar = None
-    if avatar and avatar.image:
-        return avatar.image.url
-    return None
 
 
 def _validate_admin_user_deletion(request, target_user):
@@ -189,7 +179,7 @@ def _build_admin_user_list_item(user, user_role=None, admin_role=None, presence_
         'last_seen': presence_entry.last_seen,
         'role': role,
         'role_groups': role_groups,
-        'avatar_url': _get_user_avatar_url(user),
+        'avatar_url': get_user_avatar_url(user),
     }
 
 
@@ -379,6 +369,6 @@ def _build_admin_user_detail(user):
     data['public_id'] = str(user.public_id) if getattr(user, 'public_id', None) else None
     data['role'] = RoleSerializer(role).data if role else None
     data['role_groups'] = RoleGroupSerializer(role_groups, many=True).data
-    data['avatar_url'] = _get_user_avatar_url(user)
+    data['avatar_url'] = get_user_avatar_url(user)
     data['password_reset_mode'] = 'manual' if IS_DEVELOPMENT else 'system'
     return data

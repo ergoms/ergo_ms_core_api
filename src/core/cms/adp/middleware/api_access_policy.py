@@ -7,6 +7,7 @@ import logging
 from django.http import JsonResponse
 from django.utils.translation import gettext as _
 from rest_framework.exceptions import AuthenticationFailed
+from src.core.cms.adp.request_path import normalize_request_path
 
 logger = logging.getLogger('api')
 
@@ -44,15 +45,6 @@ _EXEMPT_EXACT = frozenset({
     '/api/system/ready',
     '/api/system/maintenance-status',
 })
-
-
-def _normalize_path(path: str) -> str:
-    value = (path or '').split('?', 1)[0]
-    if not value.startswith('/'):
-        value = f'/{value}'
-    while '//' in value:
-        value = value.replace('//', '/')
-    return value
 
 
 def _is_exempt(path: str) -> bool:
@@ -113,7 +105,7 @@ class ApiAccessPolicyMiddleware:
         if request.method == 'OPTIONS':
             return self.get_response(request)
 
-        path = _normalize_path(getattr(request, 'path', '') or '')
+        path = normalize_request_path(getattr(request, 'path', '') or '')
         if not path.startswith(API_PREFIX) or _is_exempt(path):
             return self.get_response(request)
 

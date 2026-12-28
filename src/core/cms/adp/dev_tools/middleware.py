@@ -8,21 +8,13 @@ from src.core.cms.adp.dev_tools.preview import (
     set_active_preview,
 )
 from src.core.cms.adp.dev_tools.runtime import is_dev_tools_enabled
+from src.core.cms.adp.request_path import normalize_request_path
 
 DEV_TOOLS_PATH_PREFIX = '/api/cms/adp/dev-tools/'
 
 
-def _normalize_path(path: str) -> str:
-    value = (path or '').split('?', 1)[0]
-    if not value.startswith('/'):
-        value = f'/{value}'
-    while '//' in value:
-        value = value.replace('//', '/')
-    return value
-
-
 def _is_dev_tools_path(path: str) -> bool:
-    normalized = _normalize_path(path)
+    normalized = normalize_request_path(path)
     return (
         normalized == DEV_TOOLS_PATH_PREFIX.rstrip('/')
         or normalized.startswith(DEV_TOOLS_PATH_PREFIX)

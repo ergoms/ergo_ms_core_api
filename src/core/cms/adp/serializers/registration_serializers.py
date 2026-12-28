@@ -1,8 +1,5 @@
-from django.contrib.auth import authenticate
-from django.contrib.auth import get_user_model
+from django.contrib.auth import authenticate, get_user_model
 from django.utils.translation import gettext as _
-
-User = get_user_model()
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.serializers import (
     BooleanField,
@@ -18,15 +15,10 @@ from src.core.cms.adp.password_policy import validate_new_password_pair, validat
 from src.core.cms.adp.services.registration import RegistrationService
 
 
-class UserRegistrationValidationSerializer(Serializer):
-    first_name = CharField(required=True)
-    last_name = CharField(required=True)
-    middle_name = CharField(required=False, allow_blank=True)
-    username = CharField(required=True)
-    email = CharField(required=True)
-    password = CharField(write_only=True, style={'input_type': 'password'})
-    invitation_token = CharField(required=False, allow_blank=True, write_only=True)
+User = get_user_model()
 
+
+class _RegistrationValidationMixin:
     def validate_username(self, value):
         RegistrationService.ensure_registration_open()
         if User.objects.filter(username=value).exists():
@@ -44,6 +36,16 @@ class UserRegistrationValidationSerializer(Serializer):
     def validate(self, attrs):
         _validate_registration_access(attrs)
         return attrs
+
+
+class UserRegistrationValidationSerializer(_RegistrationValidationMixin, Serializer):
+    first_name = CharField(required=True)
+    last_name = CharField(required=True)
+    middle_name = CharField(required=False, allow_blank=True)
+    username = CharField(required=True)
+    email = CharField(required=True)
+    password = CharField(write_only=True, style={'input_type': 'password'})
+    invitation_token = CharField(required=False, allow_blank=True, write_only=True)
 
 
 def _validate_registration_access(attrs):
@@ -69,7 +71,7 @@ def _validate_registration_access(attrs):
     attrs['_invitation'] = invitation
 
 
-class UserRegistrationSerializer(ModelSerializer):
+class UserRegistrationSerializer(_RegistrationValidationMixin, ModelSerializer):
     password = CharField(
         write_only=True,
         style={'input_type': 'password'},
@@ -94,24 +96,6 @@ class UserRegistrationSerializer(ModelSerializer):
         except DjangoValidationError as exc:
             raise ValidationError(list(exc.messages))
         return value
-
-    def validate_username(self, value):
-        RegistrationService.ensure_registration_open()
-        if User.objects.filter(username=value).exists():
-            raise ValidationError(_("Данный логин уже занят, попробуйте другой."))
-        return value
-
-    def validate_email(self, value):
-        RegistrationService.ensure_registration_open()
-        normalized = (value or '').strip().lower()
-        error = RegistrationService.validate_email_for_registration(normalized)
-        if error:
-            raise ValidationError(error)
-        return normalized
-
-    def validate(self, attrs):
-        _validate_registration_access(attrs)
-        return attrs
 
     def create(self, validated_data):
         invitation = validated_data.pop('_invitation', None)

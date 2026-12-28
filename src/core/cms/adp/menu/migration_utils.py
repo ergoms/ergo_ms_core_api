@@ -420,7 +420,7 @@ class MenuMigrationHelper:
     def create_route(
         self,
         name: str,
-        route_name: str,
+        route_name: str | None,
         parent=None,
         icon: str = None,
         is_active: bool = True,
@@ -448,9 +448,9 @@ class MenuMigrationHelper:
         is_admin_only: bool = False,
         order: int = None,
     ):
-        return self.create_item(
+        # Группа хранится как маршрут и может не иметь собственной страницы.
+        return self.create_route(
             name=name,
-            item_type='route',
             route_name=route_name,
             icon=icon,
             parent=parent,

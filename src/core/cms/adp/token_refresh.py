@@ -21,7 +21,7 @@ from src.core.cms.adp.services.jwt_platform_claims import (
     attach_platform_auth_claims,
     copy_platform_auth_claims,
 )
-from src.core.cms.adp.services.session_bootstrap import build_session_bootstrap_payload
+from src.core.cms.adp.services.session_bootstrap import build_session_bootstrap_by_id
 from src.core.integrations.session_context import session_claims_from_mapping
 from src.core.cms.adp.services.session_devices import (
     bind_device_to_refresh_token,
@@ -85,11 +85,9 @@ class DeviceBoundTokenRefreshSerializer(TokenRefreshSerializer):
         access['device_id'] = device_id
         if user is not None:
             attach_platform_auth_claims(active_refresh, user)
-            attach_platform_auth_claims(access, user)
             if rotated_value:
                 data['refresh'] = str(active_refresh)
-        else:
-            copy_platform_auth_claims(active_refresh.payload, access)
+        copy_platform_auth_claims(active_refresh.payload, access)
         data['access'] = str(access)
         return data
 
@@ -139,12 +137,11 @@ class DeviceBoundTokenRefreshView(TokenRefreshView):
             user_id = refresh.payload.get('user_id')
             if user_id is None:
                 return
-            user = get_user_model().objects.filter(pk=user_id).first()
-            if user is None:
-                return
-            response.data['session_bootstrap'] = build_session_bootstrap_payload(
-                user,
+            bootstrap = build_session_bootstrap_by_id(
+                user_id,
                 session_claims=session_claims_from_mapping(refresh.payload),
             )
+            if bootstrap:
+                response.data['session_bootstrap'] = bootstrap
         except Exception:
             logger.exception('Не удалось вложить session_bootstrap в token-refresh')

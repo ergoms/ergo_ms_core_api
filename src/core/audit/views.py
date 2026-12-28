@@ -372,7 +372,9 @@ class AuditEventViewSet(SwaggerSafeMixin, viewsets.ReadOnlyModelViewSet):
         for event in qs:
             section = catalog_data.get(event.source_module or '')
             module_label = section['module_label'] if section else event.source_module
-            spec = catalog.get_action_spec(event.source_module or '', event.action or '')
+            spec = catalog.get_action_spec(
+                event.source_module or '', event.action or '', catalog_data=catalog_data,
+            )
             action_label = spec['label'] if spec else event.action
             writer.writerow([
                 event.created_at.strftime('%d.%m.%Y %H:%M:%S'),

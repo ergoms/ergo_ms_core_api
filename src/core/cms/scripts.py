@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from src.config.settings.base import SYSTEM_DIR
@@ -42,15 +43,16 @@ def _join_route_paths(parent: str, child: str) -> str:
     return f'{parent}/{child}'
 
 
-def _find_matching_brace(content: str, open_idx: int) -> int:
-    """Индекс символа после закрывающей `}` для `{` на open_idx, либо -1."""
-    if open_idx < 0 or open_idx >= len(content) or content[open_idx] != '{':
-        return -1
-
+def _iter_regions(
+    content: str, start: int, end: int, opening: str = '{',
+) -> Iterator[tuple[int, int]]:
+    """Границы непересекающихся объектов или массивов вне строк, правый край не включён."""
+    closing = {'{': '}', '[': ']'}[opening]
     depth = 0
+    region_start = start
     in_string = None
     escape = False
-    for index in range(open_idx, len(content)):
+    for index in range(start, end):
         char = content[index]
         if in_string:
             if escape:
@@ -59,50 +61,21 @@ def _find_matching_brace(content: str, open_idx: int) -> int:
                 escape = True
             elif char == in_string:
                 in_string = None
-            continue
-
-        if char in ('"', "'"):
+        elif char in ('"', "'"):
             in_string = char
-        elif char == '{':
+        elif char == opening:
+            if depth == 0:
+                region_start = index
             depth += 1
-        elif char == '}':
+        elif char == closing and depth:
             depth -= 1
             if depth == 0:
-                return index + 1
-    return -1
+                yield region_start, index + 1
 
 
-def _find_matching_bracket(content: str, open_idx: int) -> int:
-    """Индекс символа после закрывающей `]` для `[` на open_idx, либо -1."""
-    if open_idx < 0 or open_idx >= len(content) or content[open_idx] != '[':
-        return -1
-
-    depth = 0
-    in_string = None
-    escape = False
-    for index in range(open_idx, len(content)):
-        char = content[index]
-        if in_string:
-            if escape:
-                escape = False
-            elif char == '\\':
-                escape = True
-            elif char == in_string:
-                in_string = None
-            continue
-
-        if char in ('"', "'"):
-            in_string = char
-        elif char == '[':
-            depth += 1
-        elif char == ']':
-            depth -= 1
-            if depth == 0:
-                return index + 1
-        elif char == '{' and depth == 1:
-            # объекты внутри массива обрабатываются отдельно
-            pass
-    return -1
+def _region_end(content: str, opening_index: int) -> int:
+    regions = _iter_regions(content, opening_index, len(content), content[opening_index])
+    return next(regions, (opening_index, -1))[1]
 
 
 def _extract_string_props(block: str) -> dict[str, str]:
@@ -123,74 +96,6 @@ def _extract_string_props(block: str) -> dict[str, str]:
     return props
 
 
-def _iter_top_level_object_values(content: str, start: int, end: int):
-    """Итерирует значения-объекты `{...}` на верхнем уровне объекта [start:end]."""
-    index = start
-    in_string = None
-    escape = False
-
-    while index < end:
-        char = content[index]
-        if in_string:
-            if escape:
-                escape = False
-            elif char == '\\':
-                escape = True
-            elif char == in_string:
-                in_string = None
-            index += 1
-            continue
-
-        if char in ('"', "'"):
-            in_string = char
-            index += 1
-            continue
-
-        if char == '{':
-            value_end = _find_matching_brace(content, index)
-            if value_end < 0:
-                return
-            yield index, value_end
-            index = value_end
-            continue
-
-        index += 1
-
-
-def _iter_array_objects(content: str, start: int, end: int):
-    """Итерирует объекты внутри массива `[...]`."""
-    index = start
-    in_string = None
-    escape = False
-
-    while index < end:
-        char = content[index]
-        if in_string:
-            if escape:
-                escape = False
-            elif char == '\\':
-                escape = True
-            elif char == in_string:
-                in_string = None
-            index += 1
-            continue
-
-        if char in ('"', "'"):
-            in_string = char
-            index += 1
-            continue
-
-        if char == '{':
-            value_end = _find_matching_brace(content, index)
-            if value_end < 0:
-                return
-            yield index, value_end
-            index = value_end
-            continue
-
-        index += 1
-
-
 def _find_children_region(block: str) -> tuple[str, int, int] | None:
     """
     Возвращает ('object'|'array', absolute_start, absolute_end) региона children
@@ -202,15 +107,11 @@ def _find_children_region(block: str) -> tuple[str, int, int] | None:
 
     open_char = match.group(1)
     open_idx = match.end(1) - 1
-    if open_char == '{':
-        end = _find_matching_brace(block, open_idx)
-        if end < 0:
-            return None
-        return 'object', open_idx + 1, end - 1
-    end = _find_matching_bracket(block, open_idx)
+    end = _region_end(block, open_idx)
     if end < 0:
         return None
-    return 'array', open_idx + 1, end - 1
+    kind = 'object' if open_char == '{' else 'array'
+    return kind, open_idx + 1, end - 1
 
 
 def _route_key_before_brace(content: str, brace_idx: int) -> str:
@@ -315,27 +216,16 @@ def _collect_route_block(
     abs_end = block_start + rel_end
     child_parent = normalize_cms_path(absolute) if absolute else parent_path
 
-    if kind == 'object':
-        for child_start, child_end in _iter_top_level_object_values(content, abs_start, abs_end):
-            _collect_route_block(
-                content,
-                child_start,
-                child_end,
-                module_name,
-                catalog,
-                parent_path=child_parent,
-                route_name_hint=_route_key_before_brace(content, child_start),
-            )
-    else:
-        for child_start, child_end in _iter_array_objects(content, abs_start, abs_end):
-            _collect_route_block(
-                content,
-                child_start,
-                child_end,
-                module_name,
-                catalog,
-                parent_path=child_parent,
-            )
+    for child_start, child_end in _iter_regions(content, abs_start, abs_end):
+        _collect_route_block(
+            content,
+            child_start,
+            child_end,
+            module_name,
+            catalog,
+            parent_path=child_parent,
+            route_name_hint=_route_key_before_brace(content, child_start) if kind == 'object' else '',
+        )
 
 
 def _extract_route_paths_from_js_content(content: str) -> set[str]:
@@ -357,7 +247,7 @@ def _extract_routes_catalog_from_js_content(content: str, module_name: str) -> d
     default_match = re.search(r'export\s+default\s*\{', content)
     if default_match:
         root_open = default_match.end() - 1
-        root_end = _find_matching_brace(content, root_open)
+        root_end = _region_end(content, root_open)
         if root_end < 0:
             return catalog
         scan_start = root_open + 1
@@ -366,7 +256,7 @@ def _extract_routes_catalog_from_js_content(content: str, module_name: str) -> d
         scan_start = 0
         scan_end = len(content)
 
-    for block_start, block_end in _iter_top_level_object_values(content, scan_start, scan_end):
+    for block_start, block_end in _iter_regions(content, scan_start, scan_end):
         _collect_route_block(
             content,
             block_start,

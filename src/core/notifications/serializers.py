@@ -1,3 +1,5 @@
+from functools import cached_property
+
 from rest_framework import serializers
 
 from . import catalog
@@ -64,15 +66,12 @@ class NotificationSerializer(serializers.ModelSerializer):
             return True
         return hasattr(instance, '__iter__') and not isinstance(instance, Notification)
 
+    @cached_property
     def _catalog(self):
-        cache = getattr(self, '_catalog_cache', None)
-        if cache is None:
-            cache = catalog.get_catalog()
-            self._catalog_cache = cache
-        return cache
+        return catalog.get_catalog()
 
     def _event_spec(self, obj):
-        section = self._catalog().get(obj.source_module or '')
+        section = self._catalog.get(obj.source_module or '')
         if not section:
             return None
         return section['events'].get(obj.event_key or '')
@@ -81,7 +80,7 @@ class NotificationSerializer(serializers.ModelSerializer):
         key = obj.source_module or ''
         if not key:
             return ''
-        section = self._catalog().get(key)
+        section = self._catalog.get(key)
         return section['module_label'] if section else key
 
     def get_event_label(self, obj):

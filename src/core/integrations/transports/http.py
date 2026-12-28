@@ -13,7 +13,10 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
+from copy import deepcopy
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
@@ -45,6 +48,32 @@ _STREAM_READ_TIMEOUT = 300.0
 _PEER_DOWN_SECONDS = 30.0
 _peer_down_until: dict[str, float] = {}
 _peer_down_lock = threading.Lock()
+
+
+@dataclass
+class _GroupReads:
+    bases: dict = field(default_factory=dict)
+    responses: dict = field(default_factory=dict)
+    limited: set = field(default_factory=set)
+    incomplete: bool = False
+
+
+_group_reads: ContextVar[_GroupReads | None] = ContextVar('bridge_group_reads', default=None)
+
+
+@contextmanager
+def group_read_scope():
+    """Повторно используем только успешные ответы в пределах одного HTTP-запроса."""
+    token = _group_reads.set(_GroupReads())
+    try:
+        yield
+    finally:
+        _group_reads.reset(token)
+
+
+def groups_complete() -> bool:
+    scope = _group_reads.get()
+    return scope is None or not scope.incomplete
 
 
 @lru_cache(maxsize=1)
@@ -440,11 +469,20 @@ class HttpTransport:
         with self._lock:
             merged = dict(self._groups.get(group, {}))
 
-        bases = [base for base in _remote_bases_for_group(group) if not _peer_cooling_down(base)]
+        scope = _group_reads.get()
+        bases = scope.bases.get(group) if scope is not None else None
+        if bases is None:
+            bases = list(dict.fromkeys(_remote_bases_for_group(group)))
+            if scope is not None:
+                scope.bases[group] = bases
         if not bases:
             return merged
-        if len(bases) == 1:
-            responses = [self._read_group(bases[0], group)]
+        cached = scope is not None and all(
+            (self, base, group) in scope.responses or (self, base, group) in scope.limited
+            for base in bases
+        )
+        if len(bases) == 1 or cached:
+            responses = [self._read_group(base, group) for base in bases]
         else:
             pool = _group_pool(os.getpid())
             futures = [
@@ -459,13 +497,32 @@ class HttpTransport:
         return merged
 
     def _read_group(self, base: str, group: str) -> dict[str, Any]:
+        scope = _group_reads.get()
+        key = (self, base, group)
+        if scope is not None:
+            if key in scope.responses:
+                return deepcopy(scope.responses[key])
+            if key in scope.limited:
+                return {}
         if _peer_cooling_down(base):
+            if scope is not None:
+                scope.incomplete = True
             return {}
         try:
-            return self._remote_all(base, group)
-        except Exception:
-            logger.exception("Bridge HTTP all(%s) failed via %s", group, base)
+            result = self._remote_all(base, group)
+        except Exception as exc:
+            if scope is not None:
+                scope.incomplete = True
+            if _http_status(exc) == 429:
+                if scope is not None:
+                    scope.limited.add(key)
+                logger.warning("Bridge HTTP all(%s) limited via %s", group, base)
+            else:
+                logger.exception("Bridge HTTP all(%s) failed via %s", group, base)
             return {}
+        if scope is not None:
+            scope.responses[key] = deepcopy(result)
+        return result
 
     def unregister(self, name: str) -> None:
         with self._lock:

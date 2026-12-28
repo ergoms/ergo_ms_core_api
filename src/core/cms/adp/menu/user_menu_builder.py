@@ -6,35 +6,14 @@ from .access import MenuAccessChecker
 from .models import MenuItem
 
 
-def _is_leaf_without_route_but_visible(node: dict) -> bool:
-    item_type = node.get('item_type')
-    if item_type == 'offcanvas' and node.get('page'):
-        return True
-    if item_type == 'external' and node.get('external_url'):
-        return True
-    return False
-
-
-def _prune_empty_folder_nodes(nodes: list[dict]) -> list[dict]:
-    if not nodes:
-        return []
-
-    result = []
-    for node in nodes:
-        raw_children = node.get('children') or []
-        if raw_children:
-            raw_children = _prune_empty_folder_nodes(raw_children)
-        if raw_children:
-            node = dict(node)
-            node['children'] = raw_children
-
-        route_name = node.get('route_name')
-        if not route_name and not raw_children:
-            if _is_leaf_without_route_but_visible(node):
-                result.append(node)
-            continue
-        result.append(node)
-    return result
+def has_menu_target(node: dict) -> bool:
+    # У внешних ссылок и боковых панелей нет имени маршрута.
+    return bool(
+        node.get('children')
+        or node.get('route_name')
+        or (node.get('item_type') == 'offcanvas' and node.get('page'))
+        or (node.get('item_type') == 'external' and node.get('external_url'))
+    )
 
 
 def _serialize_menu_item(item: MenuItem) -> dict:
@@ -53,25 +32,22 @@ def _serialize_menu_item(item: MenuItem) -> dict:
 
 
 def _build_node(item: MenuItem, children_by_parent: dict, checker: MenuAccessChecker) -> dict | None:
-    children_items = children_by_parent.get(item.id, [])
-    visible_children = [child for child in children_items if checker.can_see(child)]
-
+    if not checker.can_see(item):
+        return None
     node = _serialize_menu_item(item)
-    node['children'] = []
-    for child in visible_children:
+    for child in children_by_parent.get(item.id, []):
         child_node = _build_node(child, children_by_parent, checker)
         if child_node is not None:
             node['children'].append(child_node)
-
-    node['children'] = _prune_empty_folder_nodes(node['children'])
-    return node
+    return node if has_menu_target(node) else None
 
 
-def build_user_menu_items(user, session_claims=None) -> list[dict]:
+def build_user_menu_items(user, session_claims=None, *, checker=None) -> list[dict]:
     """Возвращает отфильтрованное дерево меню для пользователя."""
     items = list(
         MenuItem.objects
         .filter(is_active=True)
+        .select_related('parent')
         .prefetch_related('allowed_roles', 'allowed_role_groups')
         .order_by('order', 'name')
     )
@@ -80,13 +56,13 @@ def build_user_menu_items(user, session_claims=None) -> list[dict]:
     for item in items:
         children_by_parent[item.parent_id].append(item)
 
-    checker = MenuAccessChecker(user, session_claims=session_claims)
-    root_items = [item for item in children_by_parent.get(None, []) if checker.can_see(item)]
+    if checker is None:
+        checker = MenuAccessChecker(user, session_claims=session_claims)
 
     menu_tree = []
-    for item in root_items:
+    for item in children_by_parent.get(None, []):
         node = _build_node(item, children_by_parent, checker)
         if node is not None:
             menu_tree.append(node)
 
-    return _prune_empty_folder_nodes(menu_tree)
+    return menu_tree

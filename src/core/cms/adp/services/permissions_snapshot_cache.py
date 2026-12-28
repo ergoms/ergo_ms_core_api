@@ -13,6 +13,7 @@ from django.core.cache import cache
 from src.core.cms.adp.serializers import UserPermissionsSerializer
 from src.core.cms.adp.services.permissions import PermissionService
 from src.core.integrations.session_context import session_claims_key_part
+from src.core.integrations.transports.http import groups_complete
 
 logger = logging.getLogger('core.cms.adp.permissions')
 
@@ -54,6 +55,9 @@ def invalidate_all_permissions_snapshots() -> None:
 def invalidate_policy_access_caches() -> None:
     """Сброс меню и UX-snapshot прав после CRUD Policy."""
     from src.core.cms.adp.menu.menu_cache import invalidate_user_menu_cache
+    from src.core.cms.adp.middleware.permission_request_cache import clear_request_permission_cache
+
+    clear_request_permission_cache()
 
     invalidate_user_menu_cache()
     invalidate_all_permissions_snapshots()
@@ -82,7 +86,8 @@ def get_user_permissions_payload(
         return cached
 
     payload = _build_payload(user, session_claims)
-    cache.set(cache_key, payload, timeout=ttl)
+    if groups_complete():
+        cache.set(cache_key, payload, timeout=ttl)
     return payload
 
 

@@ -10,13 +10,13 @@ from src.core.audit.shortcuts import audit_log
 from src.core.cms.adp.admin_users_common import (
     _AdminUserTargetMixin,
     _build_admin_user_detail,
-    _get_user_avatar_url,
     _perform_admin_user_deletion,
     _validate_admin_user_deletion,
 )
 from src.core.cms.adp.models import UserProfile
 from src.core.cms.adp.serializers import CMSUserSerializer, UpdateUserProfileSerializer
 from src.core.settings.models import UserAvatar
+from src.core.settings.services.user_avatar import get_user_avatar_url
 from src.core.utils.base.base_views import BaseAPIView, BaseAPIViewGlobalAdminMixin
 from src.core.utils.methods import parse_errors_to_dict
 from src.core.utils.mixins import MediaApiFileMixin
@@ -137,7 +137,7 @@ class AdminUserAvatarView(_AdminUserTargetMixin, MediaApiFileMixin, BaseAPIViewG
         avatar.save()
 
         return Response(
-            {'avatar_url': _get_user_avatar_url(user)},
+            {'avatar_url': get_user_avatar_url(user)},
             status=status.HTTP_200_OK,
         )
 

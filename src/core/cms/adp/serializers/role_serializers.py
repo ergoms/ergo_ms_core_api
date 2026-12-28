@@ -36,6 +36,15 @@ class RoleSerializer(ModelSerializer):
         read_only_fields = ['id', 'created_at', 'updated_at']
 
     def validate(self, attrs):
+        if self.instance is not None and self.instance.is_system:
+            # Тип встроенной роли зависит от её имени. Старые формы возвращают
+            # вычисленный role_type даже при изменении одного описания.
+            if attrs.get('name', self.instance.name) != self.instance.name:
+                raise ValidationError({'name': _('Нельзя переименовать системную роль')})
+            if not attrs.get('is_system', True):
+                raise ValidationError({'is_system': _('Нельзя изменить системный статус роли')})
+            return attrs
+
         role_type_value = self.initial_data.get('role_type')
         if 'is_system' not in attrs and role_type_value is not None:
             attrs['is_system'] = str(role_type_value).lower() in ('admin', 'true', '1')

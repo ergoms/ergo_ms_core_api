@@ -71,36 +71,29 @@ def get_catalog() -> dict:
     return catalog
 
 
-def get_action_spec(source_module: str, action: str) -> dict | None:
-    """Спека действия; при отсутствии в модуле — поиск по всем секциям (undo.*)."""
-    action_key = action or ''
-    if not action_key:
+def get_action_spec(
+    source_module: str, action: str, *, catalog_data: dict | None = None,
+) -> dict | None:
+    """Сначала ищем действие у источника, затем в других секциях для общих действий undo."""
+    if not action:
         return None
-    section = get_catalog().get(source_module or '')
+    sections = get_catalog() if catalog_data is None else catalog_data
+    source = source_module or ''
+    section = sections.get(source)
     if section:
-        spec = section['actions'].get(action_key)
+        spec = section['actions'].get(action)
         if spec:
             return spec
-    for other in get_catalog().values():
-        spec = other['actions'].get(action_key)
-        if spec:
-            return spec
+    for name, other in sections.items():
+        if name != source:
+            spec = other['actions'].get(action)
+            if spec:
+                return spec
     return None
 
 
-def find_action_spec(source_module: str, action: str) -> dict | None:
-    """Спецификация действия: сначала модуль источника, затем любой модуль каталога."""
-    action_key = action or ''
-    if not action_key:
-        return None
-    spec = get_action_spec(source_module, action_key)
-    if spec is not None:
-        return spec
-    for section in get_catalog().values():
-        spec = section['actions'].get(action_key)
-        if spec is not None:
-            return spec
-    return None
+# Сохраняем второе публичное имя для существующих вызовов.
+find_action_spec = get_action_spec
 
 
 def get_flat_actions() -> list[dict]:

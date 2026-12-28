@@ -13,7 +13,10 @@ from pathlib import Path
 from typing import Dict, Optional, List, Tuple
 from urllib.parse import quote_plus
 
+from django.core.exceptions import ImproperlyConfigured
+
 from src.config.env import env
+from src.config.ergo_runtime import apply_default_db_engine, current_ergo_env, default_db_engine
 
 logger = logging.getLogger('utils.database.config')
 
@@ -147,6 +150,12 @@ class DjangoDatabaseConfigLoader(BaseDatabaseConfigLoader):
     
     def _get_fallback_sqlite_config(self) -> Dict:
         """Возвращает fallback конфигурацию SQLite"""
+        if current_ergo_env() == 'production' and default_db_engine() != 'sqlite':
+            raise ImproperlyConfigured(
+                'Не удалось загрузить основную БД. Автоматический переход на SQLite '
+                'в production запрещён. Проверьте databases.yaml и доступность БД.'
+            )
+        logger.warning('Используется резервная конфигурация SQLite')
         return {
             'ENGINE': 'django.db.backends.sqlite3',
             'NAME': str(self.resources_dir / 'db.sqlite3'),
@@ -163,7 +172,6 @@ class DjangoDatabaseConfigLoader(BaseDatabaseConfigLoader):
             Конфигурация в формате Django DATABASES
         """
         if raw_config is None:
-            logger.warning("Конфигурация не загружена, используется SQLite по умолчанию")
             return {'default': self._get_fallback_sqlite_config()}
         
         databases = {}
@@ -175,8 +183,6 @@ class DjangoDatabaseConfigLoader(BaseDatabaseConfigLoader):
             try:
                 effective_config = dict(db_config)
                 if db_name == 'default':
-                    from src.config.ergo_runtime import apply_default_db_engine
-
                     effective_config = apply_default_db_engine(effective_config)
                     if effective_config.get('engine', '').lower() == 'sqlite':
                         name = str(effective_config.get('name') or '').strip()
@@ -200,17 +206,17 @@ class DjangoDatabaseConfigLoader(BaseDatabaseConfigLoader):
                         logger.error("Не удалось подключиться к БД '%s'", db_name)
                         if db_name == 'default':
                             databases[db_name] = self._get_fallback_sqlite_config()
-                            logger.warning("БД '%s' переключена на SQLite", db_name)
                 else:
                     databases[db_name] = django_config
 
+            except ImproperlyConfigured:
+                raise
             except Exception as e:
                 logger.error("Ошибка при обработке БД '%s': %s", db_name, e)
                 if db_name == 'default':
                     databases[db_name] = self._get_fallback_sqlite_config()
 
         if 'default' not in databases:
-            logger.warning('Создано подключение SQLite по умолчанию')
             databases['default'] = self._get_fallback_sqlite_config()
 
         return databases
