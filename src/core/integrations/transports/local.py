@@ -21,6 +21,8 @@ logger = logging.getLogger('integrations.bridge.local')
 class LocalTransport:
     """Хранит провайдеров в памяти, вызывает их напрямую."""
 
+    _logger = logger
+
     def __init__(self) -> None:
         self._providers: dict[str, Callable[..., Any]] = {}
         self._groups: dict[str, dict[str, Any]] = {}
@@ -44,7 +46,7 @@ class LocalTransport:
                     f"Provider for '{name}' already registered: {existing!r}"
                 )
             self._providers[name] = handler
-            logger.debug("Registered provider '%s'", name)
+            self._logger.debug("Registered provider '%s'", name)
 
     def provide_many(self, group: str, key: str, obj: Any) -> None:
         if not group:
@@ -54,7 +56,7 @@ class LocalTransport:
         with self._lock:
             providers = self._groups.setdefault(group, {})
             providers[key] = obj
-            logger.debug("Registered '%s' provider for group '%s'", key, group)
+            self._logger.debug("Registered '%s' provider for group '%s'", key, group)
 
     def has(self, name: str) -> bool:
         with self._lock:
@@ -74,8 +76,7 @@ class LocalTransport:
         return handler(*args, **kwargs_accepted_by_handler(handler, kwargs))
 
     def all(self, group: str) -> dict[str, Any]:
-        with self._lock:
-            return dict(self._groups.get(group, {}))
+        return self.local_group(group)
 
     def unregister(self, name: str) -> None:
         with self._lock:
@@ -108,11 +109,16 @@ class LocalTransport:
 class LocalEventBus:
     """Хранит подписчиков в памяти, вызывает их синхронно."""
 
+    _logger = logger
+
     def __init__(self) -> None:
         self._subscribers: dict[str, list[Callable[..., Any]]] = {}
         self._lock = threading.RLock()
 
     def subscribe(self, event: str, handler: Callable[..., Any]) -> None:
+        self._subscribe_once(event, handler)
+
+    def _subscribe_once(self, event: str, handler: Callable[..., Any]) -> bool:
         if not event:
             raise ValueError("Event name is required")
         if not callable(handler):
@@ -120,9 +126,10 @@ class LocalEventBus:
         with self._lock:
             handlers = self._subscribers.setdefault(event, [])
             if handler in handlers:
-                return
+                return False
             handlers.append(handler)
-            logger.debug("Subscribed to event '%s'", event)
+            self._logger.debug("Subscribed to event '%s'", event)
+            return True
 
     def unsubscribe(self, event: str, handler: Callable[..., Any]) -> None:
         with self._lock:
@@ -133,15 +140,23 @@ class LocalEventBus:
                     del self._subscribers[event]
 
     def emit(self, event: str, payload: dict[str, Any]) -> list[Any]:
+        return self._dispatch(event, payload)
+
+    def _dispatch(self, event: str, payload: dict[str, Any], *, prepare=None) -> list[Any]:
+        # Обработчик может изменить подписки во время вызова. Снимок нужен только на одно событие.
         with self._lock:
-            handlers = list(self._subscribers.get(event, []))
+            handlers = tuple(self._subscribers.get(event, ()))
+        if not handlers:
+            return []
+        if prepare is not None:
+            payload = prepare(payload)
 
         results: list[Any] = []
         for handler in handlers:
             try:
                 results.append(handler(**payload))
             except Exception:
-                logger.exception(
+                self._logger.exception(
                     "Event handler %s for '%s' raised", handler, event
                 )
                 results.append(None)

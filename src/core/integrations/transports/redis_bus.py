@@ -31,6 +31,7 @@ from src.core.integrations.module_contracts import (
     MENU_PREPARE_VISIBILITY,
 )
 
+from .local import LocalEventBus
 from .payload import jsonable_value, prepare_incoming_kwargs, prepare_outgoing_kwargs
 from .user_identity import is_user_like
 
@@ -117,60 +118,31 @@ def _redis_client():
             return None
 
 
-class RedisEventBus:
+class RedisEventBus(LocalEventBus):
     """Local handlers + Redis pub/sub fan-out."""
 
+    _logger = logger
+
     def __init__(self) -> None:
+        super().__init__()
         self._origin = uuid4().hex
-        self._subscribers: dict[str, list[Callable[..., Any]]] = {}
-        self._lock = threading.RLock()
         self._listener_started = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._pubsub = None
 
     def subscribe(self, event: str, handler: Callable[..., Any]) -> None:
-        if not event:
-            raise ValueError("Event name is required")
-        if not callable(handler):
-            raise TypeError(f"Handler for event '{event}' must be callable")
-        with self._lock:
-            handlers = self._subscribers.setdefault(event, [])
-            if handler in handlers:
-                return
-            handlers.append(handler)
-            logger.debug("Subscribed to event '%s'", event)
-        self._ensure_listener()
-
-    def unsubscribe(self, event: str, handler: Callable[..., Any]) -> None:
-        with self._lock:
-            handlers = self._subscribers.get(event)
-            if handlers and handler in handlers:
-                handlers.remove(handler)
-                if not handlers:
-                    del self._subscribers[event]
+        if self._subscribe_once(event, handler):
+            self._ensure_listener()
 
     def emit(self, event: str, payload: dict[str, Any]) -> list[Any]:
-        with self._lock:
-            handlers = list(self._subscribers.get(event, []))
-
-        results: list[Any] = []
-        for handler in handlers:
-            try:
-                results.append(handler(**payload))
-            except Exception:
-                logger.exception(
-                    "Event handler %s for '%s' raised", handler, event
-                )
-                results.append(None)
-
+        results = super().emit(event, payload)
         if event not in _LOCAL_QUERIES:
             self._publish(event, payload)
         return results
 
     def reset(self) -> None:
-        with self._lock:
-            self._subscribers.clear()
+        super().reset()
         self._stop_listener()
 
     def _publish(self, event: str, payload: dict[str, Any]) -> None:
@@ -251,20 +223,7 @@ class RedisEventBus:
                     continue
                 if not isinstance(event, str) or event in _LOCAL_QUERIES or not isinstance(payload, dict):
                     continue
-                with self._lock:
-                    handlers = list(self._subscribers.get(event, []))
-                if not handlers:
-                    continue
-                incoming = prepare_incoming_kwargs(payload)
-                for handler in handlers:
-                    try:
-                        handler(**incoming)
-                    except Exception:
-                        logger.exception(
-                            "Remote event handler %s for '%s' raised",
-                            handler,
-                            event,
-                        )
+                self._dispatch(event, payload, prepare=prepare_incoming_kwargs)
         except Exception:
             logger.exception('Bridge Redis listener stopped with error')
         finally:

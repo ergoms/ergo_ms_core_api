@@ -6,7 +6,8 @@ from django.test import SimpleTestCase
 
 from src.core.cms.adp.middleware.permission_request_cache import PermissionRequestCacheMiddleware
 from src.core.integrations.module_contracts import ADP_PERMISSION_CHECK, MENU_CAN_SEE_ITEM
-from src.core.integrations.transports import http, redis_bus
+from src.core.integrations.exceptions import DuplicateProvider
+from src.core.integrations.transports import http, local, redis_bus
 
 
 class RedisDeliveryTests(SimpleTestCase):
@@ -109,3 +110,44 @@ class GroupReadTests(SimpleTestCase):
                 PermissionRequestCacheMiddleware(request)(None)
             self.assertEqual(PermissionRequestCacheMiddleware(
                 lambda _: self.transport.all('demo'))(None), {'recovered': True})
+
+
+class TransportContractTests(SimpleTestCase):
+    def test_registration_conflicts_and_snapshots(self):
+        for transport in (local.LocalTransport(), http.HttpTransport()):
+            with self.subTest(transport=type(transport).__name__):
+                first, second = Mock(), Mock()
+                transport.provide('demo', first)
+                transport.provide('demo', first)
+                with self.assertRaises(DuplicateProvider):
+                    transport.provide('demo', second)
+                self.assertTrue(transport.has('demo'))
+                snapshot = transport.local_providers()
+                transport.provide('demo', second, override=True)
+                self.assertIs(snapshot['demo'], first)
+                self.assertIs(transport.local_providers()['demo'], second)
+                transport.provide_many('menu', 'item', 1)
+                group = transport.local_group('menu')
+                transport.unregister_many('menu', 'item')
+                self.assertEqual(group, {'item': 1})
+                self.assertEqual(transport.local_group('menu'), {})
+                transport.reset()
+                self.assertEqual(transport.local_providers(), {})
+
+    @patch.object(redis_bus.RedisEventBus, '_ensure_listener')
+    def test_subscriptions_change_only_for_next_event(self, listener):
+        for bus in (local.LocalEventBus(), redis_bus.RedisEventBus()):
+            with self.subTest(bus=type(bus).__name__):
+                last = Mock(return_value=False)
+
+                def first():
+                    bus.unsubscribe(MENU_CAN_SEE_ITEM, last)
+                    return True
+
+                bus.subscribe(MENU_CAN_SEE_ITEM, first)
+                bus.subscribe(MENU_CAN_SEE_ITEM, first)
+                bus.subscribe(MENU_CAN_SEE_ITEM, last)
+                self.assertEqual(bus.emit(MENU_CAN_SEE_ITEM, {}), [True, False])
+                self.assertEqual(bus.emit(MENU_CAN_SEE_ITEM, {}), [True])
+                last.assert_called_once_with()
+        self.assertEqual(listener.call_count, 2)

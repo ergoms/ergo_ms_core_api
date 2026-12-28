@@ -18,15 +18,16 @@ from contextvars import ContextVar, copy_context
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Callable, Iterator
+from typing import Any, Iterator
 from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
 from django.conf import settings
 
-from ..exceptions import BridgePayloadError, BridgeUnavailable, DuplicateProvider
+from ..exceptions import BridgePayloadError, BridgeUnavailable
 from .bind_kwargs import kwargs_accepted_by_handler
+from .local import LocalTransport
 from .payload import prepare_outgoing_kwargs
 from ..service_map import (
     all_remote_base_urls,
@@ -367,52 +368,18 @@ def _json_kwargs_list(args: tuple[Any, ...]) -> list[Any]:
     return safe
 
 
-class HttpTransport:
+class HttpTransport(LocalTransport):
     """
     Hybrid: local provide/call, иначе HTTP к владельцу операции.
 
     ``provide`` / ``provide_many`` всегда локальны (этот процесс — провайдер).
     """
 
-    def __init__(self) -> None:
-        self._providers: dict[str, Callable[..., Any]] = {}
-        self._groups: dict[str, dict[str, Any]] = {}
-        self._lock = threading.RLock()
-
-    def provide(
-        self,
-        name: str,
-        handler: Callable[..., Any],
-        *,
-        override: bool = False,
-    ) -> None:
-        if not name:
-            raise ValueError("Operation name is required")
-        if not callable(handler):
-            raise TypeError(f"Handler for '{name}' must be callable")
-        with self._lock:
-            existing = self._providers.get(name)
-            if existing is not None and existing is not handler and not override:
-                raise DuplicateProvider(
-                    f"Provider for '{name}' already registered: {existing!r}"
-                )
-            self._providers[name] = handler
-            logger.debug("Registered local provider '%s'", name)
-
-    def provide_many(self, group: str, key: str, obj: Any) -> None:
-        if not group:
-            raise ValueError("Group name is required")
-        if not key:
-            raise ValueError("Provider key is required")
-        with self._lock:
-            providers = self._groups.setdefault(group, {})
-            providers[key] = obj
-            logger.debug("Registered local '%s' for group '%s'", key, group)
+    _logger = logger
 
     def has(self, name: str) -> bool:
-        with self._lock:
-            if name in self._providers:
-                return True
+        if super().has(name):
+            return True
         base = resolve_op_base_url(name)
         if not base:
             return False
@@ -466,8 +433,7 @@ class HttpTransport:
             ) from exc
 
     def all(self, group: str) -> dict[str, Any]:
-        with self._lock:
-            merged = dict(self._groups.get(group, {}))
+        merged = self.local_group(group)
 
         scope = _group_reads.get()
         bases = scope.bases.get(group) if scope is not None else None
@@ -523,33 +489,6 @@ class HttpTransport:
         if scope is not None:
             scope.responses[key] = deepcopy(result)
         return result
-
-    def unregister(self, name: str) -> None:
-        with self._lock:
-            self._providers.pop(name, None)
-
-    def unregister_many(self, group: str, key: str) -> None:
-        with self._lock:
-            providers = self._groups.get(group)
-            if providers and key in providers:
-                del providers[key]
-                if not providers:
-                    del self._groups[group]
-
-    def reset(self) -> None:
-        with self._lock:
-            self._providers.clear()
-            self._groups.clear()
-
-    def local_providers(self) -> dict[str, Callable[..., Any]]:
-        """Копия локального реестра single-op (без remote)."""
-        with self._lock:
-            return dict(self._providers)
-
-    def local_group(self, group: str) -> dict[str, Any]:
-        """Копия локальных провайдеров группы (без remote merge)."""
-        with self._lock:
-            return dict(self._groups.get(group, {}))
 
     def _headers(self, base: str | None = None) -> dict[str, str]:
         headers = {'Accept': 'application/json', 'Content-Type': 'application/json'}
