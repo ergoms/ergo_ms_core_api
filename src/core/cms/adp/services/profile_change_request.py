@@ -5,8 +5,6 @@
 import re
 
 from django.contrib.auth import get_user_model
-
-User = get_user_model()
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.db import transaction
@@ -17,6 +15,7 @@ from src.core.cms.adp.models import UserProfile, UserProfileChangeRequest
 from src.core.cms.adp.services.profile_settings import ProfileSettingsService
 from src.core.cms.adp.services.registration import RegistrationService
 
+User = get_user_model()
 _PHONE_PATTERN = re.compile(r'^[\+]?[\d\s().-]{7,20}$')
 
 
@@ -38,64 +37,39 @@ class ProfileChangeRequestService:
 
     @staticmethod
     def normalize_name_part(value) -> str:
-        if value is None:
-            return ''
-        if isinstance(value, str):
-            return value.strip()
-        return str(value).strip()
+        return '' if value is None else str(value).strip()
 
-    @staticmethod
-    def normalize_email(value) -> str:
-        if value is None:
-            return ''
-        if isinstance(value, str):
-            return value.strip().lower()
-        return str(value).strip().lower()
+    normalize_phone = normalize_name_part
 
-    @staticmethod
-    def normalize_phone(value) -> str:
-        if value is None:
-            return ''
-        if isinstance(value, str):
-            return value.strip()
-        return str(value).strip()
+    @classmethod
+    def normalize_email(cls, value) -> str:
+        return cls.normalize_name_part(value).lower()
 
-    @staticmethod
-    def get_user_profile_data(user: User) -> dict[str, str]:
-        phone = ''
-        profile = getattr(user, 'adp_profile', None)
-        if profile is not None:
-            phone = ProfileChangeRequestService.normalize_phone(profile.phone)
-
+    @classmethod
+    def _profile_data(cls, *, email, first_name, last_name, middle_name, phone) -> dict[str, str]:
         return {
-            'email': ProfileChangeRequestService.normalize_email(user.email),
-            'first_name': ProfileChangeRequestService.normalize_name_part(user.first_name),
-            'last_name': ProfileChangeRequestService.normalize_name_part(user.last_name),
-            'middle_name': ProfileChangeRequestService.normalize_name_part(
-                getattr(user, 'middle_name', ''),
-            ),
-            'phone': phone,
+            'email': cls.normalize_email(email),
+            'first_name': cls.normalize_name_part(first_name),
+            'last_name': cls.normalize_name_part(last_name),
+            'middle_name': cls.normalize_name_part(middle_name),
+            'phone': cls.normalize_phone(phone),
         }
 
-    @staticmethod
-    def profile_data_differs(
-        user: User,
-        *,
-        email: str,
-        first_name: str,
-        last_name: str,
-        middle_name: str,
-        phone: str,
-    ) -> bool:
-        current = ProfileChangeRequestService.get_user_profile_data(user)
-        requested = {
-            'email': ProfileChangeRequestService.normalize_email(email),
-            'first_name': ProfileChangeRequestService.normalize_name_part(first_name),
-            'last_name': ProfileChangeRequestService.normalize_name_part(last_name),
-            'middle_name': ProfileChangeRequestService.normalize_name_part(middle_name),
-            'phone': ProfileChangeRequestService.normalize_phone(phone),
-        }
-        return current != requested
+    @classmethod
+    def get_user_profile_data(cls, user: User) -> dict[str, str]:
+        return cls._profile_data(
+            email=user.email,
+            first_name=user.first_name,
+            last_name=user.last_name,
+            middle_name=getattr(user, 'middle_name', ''),
+            phone=getattr(getattr(user, 'adp_profile', None), 'phone', ''),
+        )
+
+    @classmethod
+    def profile_data_differs(cls, user: User, *, email, first_name, last_name, middle_name, phone) -> bool:
+        return cls.get_user_profile_data(user) != cls._profile_data(
+            email=email, first_name=first_name, last_name=last_name, middle_name=middle_name, phone=phone,
+        )
 
     @staticmethod
     def validate_requested_email(email: str, *, exclude_user_id: int | None = None) -> str:
@@ -151,38 +125,21 @@ class ProfileChangeRequestService:
             exclude_user_id=user.pk,
         )
         normalized_phone = ProfileChangeRequestService.validate_requested_phone(phone)
-        normalized = {
-            'first_name': ProfileChangeRequestService.normalize_name_part(first_name),
-            'last_name': ProfileChangeRequestService.normalize_name_part(last_name),
-            'middle_name': ProfileChangeRequestService.normalize_name_part(middle_name),
-            'phone': normalized_phone,
-            'comment': (comment or '').strip(),
-        }
-
+        normalized = ProfileChangeRequestService._profile_data(
+            email=normalized_email, first_name=first_name, last_name=last_name,
+            middle_name=middle_name, phone=normalized_phone,
+        )
         if not normalized['first_name'] and not normalized['last_name']:
             raise ValueError(_('Укажите имя или фамилию.'))
 
-        if not ProfileChangeRequestService.profile_data_differs(
-            user,
-            email=normalized_email,
-            first_name=normalized['first_name'],
-            last_name=normalized['last_name'],
-            middle_name=normalized['middle_name'],
-            phone=normalized['phone'],
-        ):
+        if ProfileChangeRequestService.get_user_profile_data(user) == normalized:
             raise ValueError(ProfileChangeRequestService.NO_CHANGES_MESSAGE)
 
         if ProfileChangeRequestService.has_pending_request(user):
             raise ValueError(ProfileChangeRequestService.PENDING_EXISTS_MESSAGE)
 
         return UserProfileChangeRequest.objects.create(
-            user=user,
-            email=normalized_email,
-            first_name=normalized['first_name'],
-            last_name=normalized['last_name'],
-            middle_name=normalized['middle_name'],
-            phone=normalized['phone'],
-            comment=normalized['comment'],
+            user=user, comment=(comment or '').strip(), **normalized,
         )
 
     @staticmethod

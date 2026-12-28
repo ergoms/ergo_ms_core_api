@@ -100,12 +100,7 @@ class UserProfileChangeRequestSerializer(ModelSerializer):
         return ProfileChangeRequestService.normalize_phone(profile.phone)
 
     def get_requested_full_name(self, obj):
-        parts = [
-            ProfileChangeRequestService.normalize_name_part(obj.last_name),
-            ProfileChangeRequestService.normalize_name_part(obj.first_name),
-            ProfileChangeRequestService.normalize_name_part(obj.middle_name),
-        ]
-        return ' '.join(part for part in parts if part)
+        return _format_user_fio(obj)
 
     def get_reviewed_by_name(self, obj):
         if not obj.reviewed_by:
