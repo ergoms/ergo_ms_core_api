@@ -9,41 +9,13 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from pathlib import Path
 
+from _api_runtime import API_DIR, build_api_env, ensure_api_secret, ensure_sys_path
 from _replace_process import replace_current_process
-
-SCRIPT_DIR = Path(__file__).resolve().parent
-API_DIR = SCRIPT_DIR.parent
-PROJECT_ROOT = API_DIR.parent.parent
-DEPLOYMENT_DIR = PROJECT_ROOT / 'core' / 'deployment'
-
-
-def _ensure_sys_path() -> None:
-    for path in (API_DIR, PROJECT_ROOT):
-        entry = str(path)
-        if entry not in sys.path:
-            sys.path.insert(0, entry)
-    deployment = str(DEPLOYMENT_DIR)
-    if deployment not in sys.path:
-        sys.path.insert(0, deployment)
-
-
-def _ensure_api_secret() -> None:
-    from security.ensure_secret import ensure_mode_secrets_for_process
-
-    ensure_mode_secrets_for_process(PROJECT_ROOT)
 
 
 def _build_env(module_name: str) -> dict:
-    env = os.environ.copy()
-    env['PYTHONIOENCODING'] = 'utf-8'
-    env['PYTHONUTF8'] = '1'
-    path_entries = [str(PROJECT_ROOT), str(API_DIR)]
-    existing = env.get('PYTHONPATH', '')
-    merged = path_entries + ([existing] if existing else [])
-    env['PYTHONPATH'] = os.pathsep.join(merged)
-
+    env = build_api_env()
     env['ERGO_PROCESS_ROLE'] = f'module:{module_name}'
     env['PROCESS_MODULES'] = module_name
     env.setdefault('MODULE_RUNTIME', 'microservice')
@@ -71,8 +43,8 @@ def main() -> int:
         print('module name is required', file=sys.stderr)
         return 2
 
-    _ensure_sys_path()
-    _ensure_api_secret()
+    ensure_sys_path()
+    ensure_api_secret()
 
     from src.config.deploy import (
         build_dev_command,

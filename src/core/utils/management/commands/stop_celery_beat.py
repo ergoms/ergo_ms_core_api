@@ -15,8 +15,7 @@ from typing import Optional
 
 from django.core.management.base import BaseCommand
 
-from src.core.utils.os_abstraction import get_os_abstraction
-from src.core.utils.process_scan import iter_process_cmdlines
+from src.core.utils.process_scan import is_celery_process, iter_process_cmdlines
 
 logger = logging.getLogger('core.utils.commands')
 
@@ -29,15 +28,6 @@ class Command(BaseCommand):
     """
     help = 'Останавливает Celery beat scheduler'
 
-    @staticmethod
-    def _is_celery_cmd(cmdline: list) -> bool:
-        """Проверяет, что cmdline — реальный процесс Celery, а не grep/cat и т.п."""
-        if len(cmdline) < 2:
-            return False
-        first = str(cmdline[0]).lower()
-        names = get_os_abstraction().process_executable_names('celery')
-        return 'python' in first or any(first.endswith(n) for n in names)
-
     def find_celery_beat(self) -> Optional[psutil.Process]:
         """
         Ищет запущенный процесс Celery beat.
@@ -46,7 +36,7 @@ class Command(BaseCommand):
             Optional[psutil.Process]: Объект процесса если beat запущен, иначе None
         """
         for proc, cmdline in iter_process_cmdlines():
-            if not self._is_celery_cmd(cmdline):
+            if not is_celery_process(cmdline):
                 continue
             cmdline_lower = [str(part).lower() for part in cmdline]
 

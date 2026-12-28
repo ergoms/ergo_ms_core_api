@@ -22,11 +22,11 @@ from _common import (
     WORKERS_CONFIG,
     ensure_caches,
     exec_celery,
-    is_celery_process,
     read_queues_cache,
     setup_celery_script_logging,
 )
-from src.core.utils.process_scan import iter_process_cmdlines
+from src.core.utils.config_values import positive_int
+from src.core.utils.process_scan import is_celery_process, iter_process_cmdlines
 from src.core.utils.celery.startup_format import format_queues_display
 
 try:
@@ -112,17 +112,6 @@ def resolve_queues(queues_config: Any, all_queues: List[str]) -> Optional[List[s
     return []
 
 
-def _positive_int(raw: Any) -> Optional[int]:
-    """Положительное целое из yaml. Пусто и мусор — None."""
-    if raw is None or raw == '':
-        return None
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
-
-
 def build_cmd(
     queues: Optional[List[str]],
     hostname: str,
@@ -156,8 +145,8 @@ def build_cmd(
     if prefetch_multiplier:
         cmd.append(f'--prefetch-multiplier={prefetch_multiplier}')
     if effective_pool == 'prefork':
-        tasks_limit = _positive_int(max_tasks_per_child)
-        memory_limit = _positive_int(max_memory_per_child)
+        tasks_limit = positive_int(max_tasks_per_child)
+        memory_limit = positive_int(max_memory_per_child)
         if tasks_limit:
             cmd.append(f'--max-tasks-per-child={tasks_limit}')
         if memory_limit:
@@ -305,13 +294,13 @@ def _restrict_cluster_queues(queues: List[str], log) -> Optional[List[str]]:
     paused_set = set(paused)
     filtered = [name for name in queues if name not in paused_set]
     if not filtered:
-        log.info('Очереди worker слушает другой узел, здесь процесс их не берёт')
         return None
     return filtered
 
 
 def _wait_until_local_queues(queues: List[str], log) -> List[str]:
     """Пока очередь отдана другому узлу, не выходим: systemd иначе поднимает consumer снова."""
+    log.info('Очереди worker слушает другой узел. Ждём изменения плана кластера.')
     while True:
         restricted = _restrict_cluster_queues(queues, log)
         if restricted:

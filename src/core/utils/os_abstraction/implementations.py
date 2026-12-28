@@ -3,7 +3,15 @@
 """
 
 
-class WindowsImpl:
+class _PathOperations:
+    def basename_from_path(self, path_str: str) -> str:
+        return path_str.replace('\\', '/').split('/')[-1]
+
+    def path_ends_with(self, path_str: str, component: str) -> bool:
+        return path_str.endswith(component)
+
+
+class WindowsImpl(_PathOperations):
     """Реализация для Windows."""
 
     def is_windows(self) -> bool:
@@ -15,18 +23,8 @@ class WindowsImpl:
     def server_process_name(self, base_name: str) -> str:
         return f"{base_name}.exe"
 
-    def basename_from_path(self, path_str: str) -> str:
-        return path_str.replace('/', '\\').split('\\')[-1]
 
-    def path_ends_with(self, path_str: str, component: str) -> bool:
-        return (
-            path_str.endswith(component)
-            or path_str.endswith('/' + component)
-            or path_str.endswith('\\' + component)
-        )
-
-
-class LinuxImpl:
+class LinuxImpl(_PathOperations):
     """Реализация для Linux."""
 
     def is_windows(self) -> bool:
@@ -37,13 +35,3 @@ class LinuxImpl:
 
     def server_process_name(self, base_name: str) -> str:
         return base_name
-
-    def basename_from_path(self, path_str: str) -> str:
-        return path_str.replace('\\', '/').split('/')[-1]
-
-    def path_ends_with(self, path_str: str, component: str) -> bool:
-        return (
-            path_str.endswith(component)
-            or path_str.endswith('/' + component)
-            or path_str.endswith('\\' + component)
-        )

@@ -23,8 +23,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandParser
 
 from src.config.settings.base import SYSTEM_DIR
-from src.core.utils.os_abstraction import get_os_abstraction
-from src.core.utils.process_scan import iter_process_cmdlines
+from src.core.utils.process_scan import is_celery_process, iter_process_cmdlines
 
 logger = logging.getLogger('core.utils.commands')
 
@@ -90,15 +89,6 @@ class Command(BaseCommand):
             help='Остановить все запущенные worker\'ы'
         )
 
-    @staticmethod
-    def _is_celery_cmd(cmdline: list) -> bool:
-        """Проверяет, что cmdline — реальный процесс Celery, а не grep/cat и т.п."""
-        if len(cmdline) < 2:
-            return False
-        first = str(cmdline[0]).lower()
-        names = get_os_abstraction().process_executable_names('celery')
-        return 'python' in first or any(first.endswith(n) for n in names)
-
     def find_celery_worker(self, queues: Optional[str] = None, hostname: Optional[str] = None) -> Optional[psutil.Process]:
         """
         Ищет запущенный процесс Celery worker с указанными параметрами.
@@ -111,7 +101,7 @@ class Command(BaseCommand):
             Optional[psutil.Process]: Объект процесса если worker запущен, иначе None
         """
         for proc, cmdline in iter_process_cmdlines():
-            if not self._is_celery_cmd(cmdline):
+            if not is_celery_process(cmdline):
                 continue
             cmdline_str = ' '.join(str(part) for part in cmdline)
             cmdline_lower = [str(part).lower() for part in cmdline]
@@ -172,7 +162,7 @@ class Command(BaseCommand):
             if pid in seen_pids:
                 continue
 
-            if not self._is_celery_cmd(cmdline):
+            if not is_celery_process(cmdline):
                 continue
 
             is_celery_worker = 'worker' in [str(p).lower() for p in cmdline]
@@ -199,7 +189,7 @@ class Command(BaseCommand):
         """
         workers = []
         for proc, cmdline in iter_process_cmdlines():
-            if not self._is_celery_cmd(cmdline):
+            if not is_celery_process(cmdline):
                 continue
 
             cmdline_str = ' '.join(str(part) for part in cmdline)

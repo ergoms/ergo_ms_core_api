@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, Any, List, Optional, Tuple
 
 from src.core.utils.celery.module_identity import resolve_celery_app_identity
+from src.core.utils.celery.module_loggers import ModuleLoggersMixin
 from src.core.utils.celery_beat.base import CeleryBeatModuleConfig
 from src.core.utils.auto_api.discovered_apps_cache import get_discovered_apps
 from src.core.utils.celery_config_cache import (
@@ -28,7 +29,7 @@ from src.core.utils.module_registry import (
 )
 
 
-class CeleryBeatModuleManager:
+class CeleryBeatModuleManager(ModuleLoggersMixin):
     """
     Менеджер для управления конфигурациями Celery Beat модулей.
     Загружает конфигурации модулей из кэшированного списка discovered_apps.
@@ -154,13 +155,6 @@ class CeleryBeatModuleManager:
         if not self._loaded:
             self._load_modules_from_cache()
         return self._build_beat_schedules()
-    
-    def get_module_loggers(self) -> Dict[str, Dict[str, logging.Logger]]:
-        """Собирает все логгеры Beat из всех модулей"""
-        loggers = {}
-        for module_name, config in self.modules_configs.items():
-            loggers[module_name] = config.get_module_loggers()
-        return loggers
     
     def get_additional_beat_configs(self) -> Dict[str, Any]:
         """Собирает все дополнительные конфигурации Beat из всех модулей"""

@@ -13,12 +13,13 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from src.core.utils.celery.base import CeleryModuleConfig
 from src.core.utils.celery.module_identity import resolve_celery_app_identity
+from src.core.utils.celery.module_loggers import ModuleLoggersMixin
 from src.core.utils.auto_api.discovered_apps_cache import get_discovered_apps
 from src.core.utils.celery_config_cache import read_routes_queues_cache, write_routes_queues_cache
 from src.core.utils.module_registry import is_valid_module_name
 
 
-class CeleryModuleManager:
+class CeleryModuleManager(ModuleLoggersMixin):
     """
     Менеджер для управления конфигурациями Celery модулей.
     Загружает конфигурации модулей из кэшированного списка discovered_apps.
@@ -216,13 +217,6 @@ class CeleryModuleManager:
         for config in self.modules_configs.values():
             annotations.update(config.get_task_annotations())
         return annotations
-    
-    def get_module_loggers(self) -> Dict[str, Dict[str, logging.Logger]]:
-        """Собирает все логгеры из всех модулей"""
-        loggers = {}
-        for module_name, config in self.modules_configs.items():
-            loggers[module_name] = config.get_module_loggers()
-        return loggers
     
     def get_additional_configs(self) -> Dict[str, Any]:
         """Собирает все дополнительные конфигурации из кэша или модулей."""

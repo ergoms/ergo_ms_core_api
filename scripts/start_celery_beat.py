@@ -16,10 +16,9 @@ from _common import (
     PROJECT_ROOT,
     ensure_caches,
     exec_celery,
-    is_celery_process,
     setup_celery_script_logging,
 )
-from src.core.utils.process_scan import iter_process_cmdlines
+from src.core.utils.process_scan import is_celery_process, iter_process_cmdlines
 
 
 def beat_schedule_filename(module: str = '') -> str:

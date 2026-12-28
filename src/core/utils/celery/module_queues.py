@@ -7,6 +7,8 @@ import logging
 from pathlib import Path
 from typing import Any, Iterable
 
+from src.core.utils.config_values import literal_string, positive_int
+
 logger = logging.getLogger('celery.module_queues')
 
 _QUEUE_KEY = 'queue'
@@ -23,13 +25,6 @@ def _default_module_dir(module_name: str) -> Path:
     return _project_root() / 'modules' / module_name
 
 
-def _literal_str(node: ast.AST | None) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        value = node.value.strip()
-        return value or None
-    return None
-
-
 def _queues_from_assign_target(node: ast.AST) -> Iterable[str]:
     if isinstance(node, ast.Dict):
         yield from _queues_from_dict(node)
@@ -41,8 +36,8 @@ def _queues_from_assign_target(node: ast.AST) -> Iterable[str]:
 
 def _queues_from_dict(node: ast.Dict) -> Iterable[str]:
     for key, value in zip(node.keys, node.values):
-        if _literal_str(key) == _QUEUE_KEY:
-            queue = _literal_str(value)
+        if literal_string(key) == _QUEUE_KEY:
+            queue = literal_string(value)
             if queue:
                 yield queue
         if isinstance(value, ast.Dict):
@@ -156,22 +151,8 @@ def _load_yaml_mapping(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _positive_int(raw: Any) -> int | None:
-    if raw is None or raw == '':
-        return None
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
-
-
 def _concurrency(raw: Any) -> int:
-    try:
-        value = int(raw or 1)
-    except (TypeError, ValueError):
-        value = 1
-    return max(1, value)
+    return positive_int(raw) or 1
 
 
 def _queue_list(raw: Any, fallback: str) -> list[str]:
@@ -206,9 +187,9 @@ def _worker_spec(item: Any, *, queues_from_name: bool) -> dict[str, Any] | None:
     pool = str(item.get('pool') or '').strip().lower()
     if pool:
         spec['pool'] = pool
-    tasks_limit = _positive_int(item.get('max_tasks_per_child'))
-    memory_mb = _positive_int(item.get('max_memory_per_child_mb'))
-    memory_kb = _positive_int(item.get('max_memory_per_child'))
+    tasks_limit = positive_int(item.get('max_tasks_per_child'))
+    memory_mb = positive_int(item.get('max_memory_per_child_mb'))
+    memory_kb = positive_int(item.get('max_memory_per_child'))
     if memory_mb:
         memory_kb = memory_mb * 1024
     if tasks_limit:

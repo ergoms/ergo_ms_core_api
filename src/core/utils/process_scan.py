@@ -6,6 +6,8 @@ from typing import Iterator
 
 import psutil
 
+from src.core.utils.os_abstraction import get_os_abstraction
+
 # WinError 87 (ReadProcessMemory) psutil не переводит в AccessDenied.
 _CMDLINE_ERRORS = (
     psutil.NoSuchProcess,
@@ -28,3 +30,11 @@ def iter_process_cmdlines() -> Iterator[tuple[psutil.Process, list]]:
         except _CMDLINE_ERRORS:
             continue
         yield proc, cmdline
+
+
+def is_celery_process(cmdline: list) -> bool:
+    """Отбирает Python и Celery перед проверкой роли и аргументов процесса."""
+    if len(cmdline) < 2:
+        return False
+    first = str(cmdline[0]).lower()
+    return 'python' in first or first.endswith(get_os_abstraction().process_executable_names('celery'))

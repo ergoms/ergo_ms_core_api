@@ -10,6 +10,8 @@ import importlib
 import logging
 from typing import Any, Dict, FrozenSet, List, Optional
 
+from src.core.utils.config_values import literal_string
+
 logger = logging.getLogger('utils')
 
 _catalog_cache: Optional[Dict] = None
@@ -122,13 +124,6 @@ _help_title_cache: Optional[Dict[str, str]] = None
 _disk_catalog_cache: Optional[Dict[str, Dict[str, str]]] = None
 
 
-def _ast_string(node: ast.AST) -> Optional[str]:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        value = node.value.strip()
-        return value or None
-    return None
-
-
 def _permission_catalog_strings_from_disk(module_name: str) -> Dict[str, str]:
     """module_label / user_description из permission_catalog.py без импорта приложения."""
     global _disk_catalog_cache
@@ -157,10 +152,10 @@ def _permission_catalog_strings_from_disk(module_name: str) -> Dict[str, str]:
                 if not isinstance(node.value, ast.Dict):
                     continue
                 for key_node, val_node in zip(node.value.keys, node.value.values):
-                    key = _ast_string(key_node)
+                    key = literal_string(key_node)
                     if key not in ('module_label', 'user_description'):
                         continue
-                    value = _ast_string(val_node)
+                    value = literal_string(val_node)
                     if value:
                         extracted[key] = value
             if extracted:

@@ -5,51 +5,15 @@
 Сценарий совпадает с start_api.py.
 """
 
-import os
 import sys
-from pathlib import Path
 
+from _api_runtime import PROJECT_ROOT, build_api_env, ensure_api_secret, ensure_sys_path
 from _replace_process import replace_current_process
-
-SCRIPT_DIR = Path(__file__).resolve().parent
-API_DIR = SCRIPT_DIR.parent
-PROJECT_ROOT = API_DIR.parent.parent
-MEDIA_SRC = PROJECT_ROOT / 'core' / 'media_api' / 'src'
-DEPLOYMENT_DIR = PROJECT_ROOT / 'core' / 'deployment'
-
-
-def _ensure_sys_path() -> None:
-    for path in (MEDIA_SRC, API_DIR, PROJECT_ROOT):
-        entry = str(path)
-        if entry not in sys.path:
-            sys.path.insert(0, entry)
-    deployment = str(DEPLOYMENT_DIR)
-    if deployment not in sys.path:
-        sys.path.insert(0, deployment)
-
-
-def _ensure_api_secret() -> None:
-    from security.ensure_secret import ensure_mode_secrets_for_process
-
-    ensure_mode_secrets_for_process(PROJECT_ROOT)
-
-
-def _build_env() -> dict:
-    env = os.environ.copy()
-    env['PYTHONIOENCODING'] = 'utf-8'
-    env['PYTHONUTF8'] = '1'
-    env['PYTHONUNBUFFERED'] = '1'
-    existing = env.get('PYTHONPATH', '')
-    paths = [str(MEDIA_SRC), str(API_DIR), str(PROJECT_ROOT)]
-    if existing:
-        paths.append(existing)
-    env['PYTHONPATH'] = os.pathsep.join(paths)
-    return env
 
 
 def main() -> int:
-    _ensure_sys_path()
-    _ensure_api_secret()
+    ensure_sys_path(media=True)
+    ensure_api_secret()
 
     from media_server.deploy import (
         build_dev_command,
@@ -63,7 +27,7 @@ def main() -> int:
 
     mark_start(env_key=ENV_MEDIA_START_WALL)
 
-    run_env = _build_env()
+    run_env = build_api_env(media=True)
     run_env.setdefault('DJANGO_SETTINGS_MODULE', get_settings_module())
 
     host = get_media_bind_host()

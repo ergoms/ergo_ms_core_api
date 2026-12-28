@@ -14,10 +14,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-API_DIR = SCRIPT_DIR.parent
-PROJECT_ROOT = API_DIR.parent.parent
-DEPLOYMENT_DIR = PROJECT_ROOT / 'core' / 'deployment'
+from _api_runtime import API_DIR, DEPLOYMENT_DIR, PROJECT_ROOT, ensure_api_secret
+
 if str(API_DIR) not in sys.path:
     sys.path.insert(0, str(API_DIR))
 if str(DEPLOYMENT_DIR) not in sys.path:
@@ -50,14 +48,7 @@ def get_bootstrap_logger() -> logging.Logger:
     return _BOOTSTRAP_LOGGER
 
 
-def _bootstrap_project_env() -> None:
-    """Записывает пустые секреты текущих режимов в .env / env/*.env до django.setup."""
-    from security.ensure_secret import ensure_mode_secrets_for_process
-
-    ensure_mode_secrets_for_process(PROJECT_ROOT)
-
-
-_bootstrap_project_env()
+ensure_api_secret()
 
 MODULES_DIR = PROJECT_ROOT / 'modules'
 WORKERS_CONFIG = PROJECT_ROOT / 'celery_workers.yaml'
@@ -88,16 +79,6 @@ def _pid_exists(pid: int) -> bool:
         return True
     except (OSError, SystemError):
         return False
-
-
-def is_celery_process(cmdline: list) -> bool:
-    """Проверяет, что cmdline — реальный процесс Celery, а не grep/cat и т.п."""
-    if len(cmdline) < 2:
-        return False
-    from src.core.utils.os_abstraction import get_os_abstraction
-    first = str(cmdline[0]).lower()
-    names = get_os_abstraction().process_executable_names('celery')
-    return 'python' in first or any(first.endswith(n) for n in names)
 
 
 def get_modules_config_mtime() -> float:
