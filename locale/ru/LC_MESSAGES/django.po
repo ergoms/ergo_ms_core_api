@@ -555,3 +555,30 @@ msgstr "Цвета темы"
 msgid "Элемент меню не найден"
 msgstr "Элемент меню не найден"
 
+msgid "Требуется PostgreSQL"
+msgstr "Требуется PostgreSQL"
+
+msgid "Не удалось проверить расширения PostgreSQL"
+msgstr "Не удалось проверить расширения PostgreSQL"
+
+msgid "В схеме %(schema)s нет расширения %(name)s"
+msgstr "В схеме %(schema)s нет расширения %(name)s"
+
+msgid "Нет поставки для этой платформы"
+msgstr "Нет поставки для этой платформы"
+
+msgid "Нужны Tesseract и словари rus, eng"
+msgstr "Нужны Tesseract и словари rus, eng"
+
+msgid "Нужны оба файла FFmpeg и FFprobe"
+msgstr "Нужны оба файла FFmpeg и FFprobe"
+
+msgid "Нужны Chrome и ChromeDriver"
+msgstr "Нужны Chrome и ChromeDriver"
+
+msgid "Не найдены обязательные файлы"
+msgstr "Не найдены обязательные файлы"
+
+msgid "Не пройдена проверка запуска, версии или ресурсов"
+msgstr "Не пройдена проверка запуска, версии или ресурсов"
+

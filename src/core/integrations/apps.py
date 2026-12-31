@@ -51,9 +51,12 @@ class IntegrationsConfig(AppConfig):
 
         from . import tasks as _core_outbox_tasks  # noqa: F401
         from . import knowledge as _knowledge_ops  # noqa: F401
+        from src.core.tools import jobs as _tool_ops  # noqa: F401
+        from src.core.tools.cluster import register_inventory
         from . import analytics as _analytics_ops  # noqa: F401
 
         self._configure_bridge()
+        register_inventory()
         _knowledge_ops.load_knowledge_providers()
         self._install_isolation_guard()
         self._ensure_contract_mode()

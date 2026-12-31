@@ -46,3 +46,29 @@ class InboxEvent(models.Model):
                 name='core_inbox_event_idem_uniq',
             ),
         ]
+
+
+class ToolJob(models.Model):
+    """Только идентификаторы и версия входа, никакого содержимого файлов или argv."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.UUIDField()
+    module = models.CharField(max_length=128)
+    operation = models.CharField(max_length=64)
+    version = models.PositiveSmallIntegerField(default=1)
+    source = models.UUIDField()
+    revision = models.CharField(max_length=128)
+    request_id = models.UUIDField()
+    queue = models.CharField(max_length=128)
+    node = models.CharField(max_length=255, blank=True)
+    state = models.CharField(max_length=16, default='queued')
+    reason = models.CharField(max_length=48, blank=True)
+    deadline = models.DateTimeField(db_index=True)
+    result = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'core_tool_job'
+        constraints = [
+            models.UniqueConstraint(fields=('owner', 'module', 'request_id'), name='core_tool_request_unique'),
+        ]

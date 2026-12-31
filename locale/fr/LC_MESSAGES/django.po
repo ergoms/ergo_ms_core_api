@@ -554,3 +554,30 @@ msgstr "Couleurs du thème"
 
 msgid "Элемент меню не найден"
 msgstr "Élément de menu introuvable"
+
+msgid "Требуется PostgreSQL"
+msgstr "PostgreSQL est requis"
+
+msgid "Не удалось проверить расширения PostgreSQL"
+msgstr "Impossible de vérifier les extensions PostgreSQL"
+
+msgid "В схеме %(schema)s нет расширения %(name)s"
+msgstr "L’extension %(name)s est absente du schéma %(schema)s"
+
+msgid "Нет поставки для этой платформы"
+msgstr "Aucun paquet disponible pour cette plateforme"
+
+msgid "Нужны Tesseract и словари rus, eng"
+msgstr "Tesseract et les dictionnaires rus et eng sont requis"
+
+msgid "Нужны оба файла FFmpeg и FFprobe"
+msgstr "FFmpeg et FFprobe sont tous deux requis"
+
+msgid "Нужны Chrome и ChromeDriver"
+msgstr "Chrome et ChromeDriver sont requis"
+
+msgid "Не найдены обязательные файлы"
+msgstr "Des fichiers requis sont manquants"
+
+msgid "Не пройдена проверка запуска, версии или ресурсов"
+msgstr "Échec de la vérification du démarrage, de la version ou des ressources"

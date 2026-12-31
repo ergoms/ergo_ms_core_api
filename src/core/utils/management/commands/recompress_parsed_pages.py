@@ -26,7 +26,7 @@ _BATCH_BYTES = 48 * 1024**2
 _ITEM = struct.Struct('!qI')
 _ENTRY = struct.Struct('!q32s32s')
 _SELECT = """
-    SELECT p.id, p.path, p.xmin::text, p.body, pg_column_size(p.body)
+    SELECT p.id, p.path, p.xmin::text, p.body, pg_column_size(p.body), sha256(p.body)
     FROM unnest(%s::bigint[]) AS wanted(id)
     CROSS JOIN LATERAL (
         SELECT id, path, xmin, body FROM core_parsed_page
@@ -40,11 +40,15 @@ _UPDATE = """
 
 
 def _prepare(row):
-    key, path, version, data, size = row
+    key, path, version, data, size, db_hash = row
+    source_hash = hashlib.sha256(data).digest()
+    if source_hash != db_hash:
+        raise CommandError(f'Страница {key}, SHA-256 исходных данных расходится с PostgreSQL')
     encoded = is_encoded(data)
     raw = decode_page(data) if encoded else data
     packed = None if encoded else encode_page(raw)
-    digest = _ENTRY.pack(key, hashlib.sha256(path.encode()).digest(), hashlib.sha256(raw).digest())
+    raw_hash = hashlib.sha256(raw).digest() if encoded else source_hash
+    digest = _ENTRY.pack(key, hashlib.sha256(path.encode()).digest(), raw_hash)
     return key, path, version, raw, packed, size, digest
 
 
@@ -69,13 +73,17 @@ def _batch(ids, pool):
                     continue
                 cur.execute(_SELECT, ([item[1] for item in changes],))
                 after = {row[0]: row for row in cur}
-                for key, path, _, raw, packed, _, _ in prepared:
+                for key, path, _, raw, packed, _, digest in prepared:
                     if packed is None:
                         continue
                     saved = after.get(key)
-                    if (not saved or saved[1] != path or saved[3] != packed
-                            or decode_page(saved[3]) != raw):
-                        raise CommandError(f'Проверка страницы {key} не пройдена. Откат порции.')
+                    if not saved or saved[1] != path:
+                        raise CommandError(f'Страница {key}, после записи не совпал путь или ключ')
+                    if saved[3] != packed or hashlib.sha256(packed).digest() != saved[5]:
+                        raise CommandError(f'Страница {key}, не совпали сжатые данные или SHA-256 PostgreSQL')
+                    restored = decode_page(saved[3])
+                    if restored != raw or hashlib.sha256(restored).digest() != digest[-32:]:
+                        raise CommandError(f'Страница {key}, не совпали исходные байты или SHA-256')
         return {
             'checked': len(prepared),
             'updated': len(changes),

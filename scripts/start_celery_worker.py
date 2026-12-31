@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ from _common import (
     read_queues_cache,
     setup_celery_script_logging,
 )
+from celery_balance.subscriptions import QUEUE_SCOPE, queue_target
 from src.core.utils.config_values import positive_int
 from src.core.utils.process_scan import is_celery_process, iter_process_cmdlines
 from src.core.utils.celery.startup_format import format_queues_display
@@ -154,158 +156,61 @@ def build_cmd(
     return cmd
 
 
-_AGENT_RELOAD_SEC = 15
-_AGENT_WAIT_LOG_SEC = 60
-
-
 def _is_cluster_agent() -> bool:
-    return os.environ.get('CELERY_CLUSTER_ROLE', '').strip().lower() == 'agent'
+    role = os.environ.get('CELERY_CLUSTER_ROLE', '').strip().lower()
+    if not role and load_settings is not None:
+        role = load_settings(PROJECT_ROOT).cluster_role
+    return role == 'agent'
 
 
-def _pool_snapshot() -> tuple:
-    """Размер пула из плана. Пустая пара — плана нет, воркер не перезапускается из-за него."""
-    if worker_override is None or load_settings is None:
-        return (None, None)
-    try:
-        settings = load_settings(PROJECT_ROOT)
-        override = worker_override(PROJECT_ROOT, None, mode=settings.mode)
-    except Exception:
-        return (None, None)
-    if override is None:
-        return (None, None)
-    return (override.concurrency, override.prefetch_multiplier)
-
-
-def _allowed_snapshot() -> Optional[tuple]:
-    if resolve_allowed_queues is None:
-        return None
-    try:
-        allowed = resolve_allowed_queues(PROJECT_ROOT)
-    except Exception:
-        return None
-    if not allowed:
-        return tuple()
-    queues = tuple(sorted(str(item) for item in allowed))
-    concurrency, prefetch = _pool_snapshot()
-    return (queues, concurrency, prefetch)
-
-
-def _reexec() -> None:
-    os.execv(sys.executable, [sys.executable, *sys.argv])
-
-
-def _wait_until_agent_has_queues(log) -> bool:
-    """Ждём план до SIGTERM. Краткий провал Redis не должен крутить Docker exit 1."""
+def _start_queues(queues: List[str], *, unrestricted: bool, log) -> List[str]:
+    """Ждём первое назначение. Дальше подписки меняет сам Consumer без рестарта."""
+    agent = _is_cluster_agent()
+    scope = None if agent and unrestricted else set(queues)
+    os.environ[QUEUE_SCOPE] = '*' if scope is None else ','.join(queues)
+    resolver = resolve_allowed_queues if agent else resolve_paused_queues
+    if resolver is None:
+        return queues
     next_log = time.monotonic()
     while True:
-        if _allowed_snapshot():
-            return True
-        now = time.monotonic()
-        if now >= next_log:
-            log.info('Кластерный план ещё не выдал очереди агенту, ожидание')
-            next_log = now + _AGENT_WAIT_LOG_SEC
-        time.sleep(3)
-
-
-def _signal_group(proc, sig) -> None:
-    if proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, sig)
-    except OSError:
-        proc.send_signal(sig)
-
-
-def _wait_proc(proc, timeout: float) -> None:
-    """Ждём завершения. Иначе новый процесс видит старый celery и сразу выходит."""
-    deadline = time.monotonic() + timeout
-    while proc.poll() is None and time.monotonic() < deadline:
-        time.sleep(0.2)
-    if proc.poll() is None:
-        _signal_group(proc, signal.SIGKILL)
         try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+            values = resolver(PROJECT_ROOT)
+            if values is None or (not agent and not values):
+                return queues
+            field = 'allowed_queues' if agent else 'pause_queues'
+            target = queue_target({field: values}, agent=agent, scope=scope)
+            if target:
+                return sorted(target) if scope is None else [q for q in queues if q in target]
+        except Exception:
+            log.debug('Не удалось прочитать план узла', exc_info=True)
+        if time.monotonic() >= next_log:
+            log.info('Ждём назначения очередей в плане кластера')
+            next_log = time.monotonic() + 60
+        time.sleep(3 if agent else 15)
 
 
-def _supervise_agent_worker(cmd: List[str], log) -> int:
-    """Агент без celery_workers.yaml: держим процесс и перезапускаем, когда план сменил пул или очереди."""
-    env = os.environ.copy()
-    env['PYTHONIOENCODING'] = 'utf-8'
-    env['PYTHONUTF8'] = '1'
-    existing = env.get('PYTHONPATH', '')
-    env['PYTHONPATH'] = str(PROJECT_ROOT) + (os.pathsep + existing if existing else '')
-    proc = subprocess.Popen(
-        cmd, cwd=str(API_DIR), start_new_session=True, env=env,
-    )
-    snapshot = _allowed_snapshot()
-    reload_at = time.monotonic() + _AGENT_RELOAD_SEC
+def _start_configured_workers(workers: dict, log) -> int:
+    """Каждый именованный воркер самостоятельно ждёт выдачи своих очередей."""
+    procs = []
+    for name, config in workers.items():
+        hostname = config.get('hostname', f'worker@{name}')
+        if find_celery_worker(hostname=hostname):
+            log.info('%s уже запущен, пропуск', hostname)
+            continue
+        cmd = [sys.executable, os.path.abspath(__file__), '--worker', name]
+        procs.append(subprocess.Popen(cmd, cwd=str(API_DIR), start_new_session=True))
+        time.sleep(0.3)
 
     def _on_term(_signum, _frame):
-        _signal_group(proc, signal.SIGTERM)
-        _wait_proc(proc, 20)
-        raise SystemExit(0)
+        for proc in procs:
+            if proc.poll() is None:
+                proc.terminate()
 
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
-    try:
-        while proc.poll() is None:
-            if time.monotonic() >= reload_at:
-                current = _allowed_snapshot()
-                if current != snapshot:
-                    log.info('План кластера изменился, перезапуск worker')
-                    _signal_group(proc, signal.SIGTERM)
-                    _wait_proc(proc, 20)
-                    _reexec()
-                reload_at = time.monotonic() + _AGENT_RELOAD_SEC
-            time.sleep(1)
-    except KeyboardInterrupt:
-        _signal_group(proc, signal.SIGTERM)
-        _wait_proc(proc, 20)
-        return 0
-    return int(proc.returncode or 0)
-
-
-def _restrict_cluster_queues(queues: List[str], log) -> Optional[List[str]]:
-    """None — этому узлу нечего слушать, процесс не стартует."""
-    if _is_cluster_agent():
-        if resolve_allowed_queues is None:
-            return queues
-        try:
-            allowed = resolve_allowed_queues(PROJECT_ROOT)
-        except Exception:
-            return queues
-        if allowed is None:
-            return queues
-        if not allowed:
-            log.info('Кластерный план не разрешает очереди этому узлу, worker не запускается')
-            return None
-        # План уже решил, что слушать. Кэш маршрутов модуля этих очередей не знает.
-        return [str(name) for name in allowed if str(name).strip()]
-    if resolve_paused_queues is None:
-        return queues
-    try:
-        paused = resolve_paused_queues(PROJECT_ROOT)
-    except Exception:
-        return queues
-    if not paused:
-        return queues
-    paused_set = set(paused)
-    filtered = [name for name in queues if name not in paused_set]
-    if not filtered:
-        return None
-    return filtered
-
-
-def _wait_until_local_queues(queues: List[str], log) -> List[str]:
-    """Пока очередь отдана другому узлу, не выходим: systemd иначе поднимает consumer снова."""
-    log.info('Очереди worker слушает другой узел. Ждём изменения плана кластера.')
-    while True:
-        restricted = _restrict_cluster_queues(queues, log)
-        if restricted:
-            return restricted
-        time.sleep(_AGENT_RELOAD_SEC)
+    for proc in procs:
+        proc.wait()
+    return int(any(proc.returncode for proc in procs))
 
 
 def _balance_overrides(worker_name: Optional[str]) -> Dict[str, Any]:
@@ -338,7 +243,6 @@ def _module_pool_size(queues: Optional[List[str]], floor: Optional[int]) -> Opti
 
 
 def main() -> int:
-    start_time = time.time()
     parser = argparse.ArgumentParser(description='Запуск Celery worker')
     parser.add_argument('--worker', type=str, default=None)
     parser.add_argument('--list-workers', action='store_true')
@@ -557,85 +461,7 @@ def main() -> int:
             pool,
         )
     elif workers_config:
-        procs = []
-        log.info('Запуск Celery worker\'ов из celery_workers.yaml (несколько процессов)...')
-        for name, w in workers_config.items():
-            queues = resolve_queues(w.get('queues'), all_queues)
-            restricted = _restrict_cluster_queues(queues, log)
-            if restricted is None:
-                continue
-            queues = restricted
-            hostname = w.get('hostname', f'worker@{name}')
-            if find_celery_worker(hostname=hostname):
-                log.info('%s уже запущен, пропуск', hostname)
-                continue
-            queues_display = format_queues_display(queues, all_queues, verbose=opts.verbose)
-            worker_pool = w.get('pool') or default_pool
-            overlay = _balance_overrides(name)
-            cmd = build_cmd(
-                queues,
-                hostname,
-                w.get('loglevel', defaults.get('loglevel', 'info')),
-                overlay.get('concurrency') or w.get('concurrency'),
-                pool=worker_pool,
-                prefetch_multiplier=overlay.get('prefetch_multiplier'),
-                autoscale_min=overlay.get('autoscale_min'),
-                autoscale_max=overlay.get('autoscale_max'),
-                max_tasks_per_child=w.get('max_tasks_per_child'),
-                max_memory_per_child=w.get('max_memory_per_child'),
-            )
-            log.info(
-                "Запуск '%s' (%s) -> очереди=%s, параллелизм=%s, пул=%s",
-                name,
-                hostname,
-                queues_display,
-                overlay.get('concurrency') or w.get('concurrency') or 'по умолчанию',
-                worker_pool,
-            )
-            env = os.environ.copy()
-            env.setdefault('PYTHONPATH', '')
-            env['PYTHONPATH'] = str(PROJECT_ROOT) + (os.pathsep + env['PYTHONPATH'] if env['PYTHONPATH'] else '')
-            # Не перенаправляем stdout в PIPE без чтения — иначе воркер зависает
-            # при заполнении буфера во время загрузки Django/Celery.
-            proc = subprocess.Popen(
-                cmd, cwd=str(API_DIR), start_new_session=True, env=env,
-            )
-            procs.append(proc)
-            time.sleep(0.3)
-        if not procs:
-            if _is_cluster_agent() and _wait_until_agent_has_queues(log):
-                _reexec()
-            log.info('Нет worker\'ов для запуска')
-            return 1 if _is_cluster_agent() else 0
-        log.info('Для остановки нажмите Ctrl+C...')
-        snapshot = _allowed_snapshot() if _is_cluster_agent() else None
-        reload_at = time.monotonic() + _AGENT_RELOAD_SEC
-
-        def _on_term(_signum, _frame):
-            for item in procs:
-                _signal_group(item, signal.SIGTERM)
-            raise SystemExit(0)
-
-        signal.signal(signal.SIGTERM, _on_term)
-        try:
-            while any(p.poll() is None for p in procs):
-                if snapshot is not None and time.monotonic() >= reload_at:
-                    current = _allowed_snapshot()
-                    if current != snapshot:
-                        for item in procs:
-                            _signal_group(item, signal.SIGTERM)
-                        for item in procs:
-                            _wait_proc(item, 20)
-                        _reexec()
-                    reload_at = time.monotonic() + _AGENT_RELOAD_SEC
-                time.sleep(1)
-        except KeyboardInterrupt:
-            for p in procs:
-                _signal_group(p, signal.SIGTERM)
-            time.sleep(2)
-            for p in procs:
-                _signal_group(p, signal.SIGKILL)
-        return 0
+        return _start_configured_workers(workers_config, log)
     else:
         queues = resolve_queues(None, all_queues)
         hostname = f"worker@{'_'.join(queues or ['all'])[:50]}"
@@ -647,15 +473,13 @@ def main() -> int:
             'очередями (без -Q, если кэш пуст).'
         )
 
-    restricted = _restrict_cluster_queues(queues, log)
-    if restricted is None:
-        if _is_cluster_agent():
-            if _wait_until_agent_has_queues(log):
-                _reexec()
-            return 1
-        queues = _wait_until_local_queues(queues, log)
-    else:
-        queues = restricted
+    unrestricted = not (module_name or queues_opt) and (
+        not worker_name or workers_config[worker_name].get('queues') in (None, 'all')
+    )
+    if _is_cluster_agent() and unrestricted and not hostname_opt and not worker_name:
+        hostname = 'worker@' + (os.environ.get('ERGO_NODE_ID') or socket.gethostname())
+    declared = queues
+    queues = _start_queues(queues, unrestricted=unrestricted, log=log)
     queues_display = format_queues_display(queues, all_queues, verbose=opts.verbose)
     if find_celery_worker(hostname=hostname):
         log.info('Worker %s уже запущен', hostname)
@@ -669,7 +493,7 @@ def main() -> int:
     if module_worker and prefetch_opt is None:
         prefetch_opt = 1
     if module_worker and not concurrency_opt and str(pool or '').strip().lower() == 'threads':
-        concurrency = _module_pool_size(queues, concurrency)
+        concurrency = _module_pool_size(declared, concurrency)
     prefetch = prefetch_opt or overlay.get('prefetch_multiplier')
     log.info(
         'Запуск %s, очереди: %s, пул=%s, параллелизм=%s',
@@ -687,8 +511,6 @@ def main() -> int:
         max_tasks_per_child=max_tasks_per_child,
         max_memory_per_child=max_memory_per_child,
     )
-    if _is_cluster_agent() and not module_spec:
-        return _supervise_agent_worker(cmd, log)
     return exec_celery(cmd, str(API_DIR))
 
 

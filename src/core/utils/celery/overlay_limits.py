@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import sys
 import threading
 from pathlib import Path
 from typing import Any
 
-from src.config.paths import CACHE_DIR
+from celery.signals import worker_ready
+
+from core.deployment.celery_balance.subscriptions import QUEUE_SCOPE, WorkerSubscriptions, queue_target
+from src.config.paths import CACHE_DIR, DEPLOYMENT_DIR, SYSTEM_DIR
 from src.core.utils.celery.concurrency import queue_concurrency_manager
 
 logger = logging.getLogger('celery.concurrency')
@@ -20,9 +24,7 @@ _watcher_started = False
 _watcher_lock = threading.Lock()
 _overlay_paused: set[str] = set()
 _overlay_limited: set[str] = set()
-_consumers_released: set[str] = set()
-_live_nodename = ''
-_nodename_hooked = False
+_subscriptions = WorkerSubscriptions()
 _CLUSTER_ON = {'on', '1', 'true', 'yes'}
 
 
@@ -57,10 +59,6 @@ def _worker_hostname() -> str:
 def _project_env() -> dict[str, str]:
     """Файлы env проекта. У воркера модуля флага кластера в начальном окружении процесса нет."""
     try:
-        import sys
-
-        from src.config.paths import DEPLOYMENT_DIR, SYSTEM_DIR
-
         deployment = str(DEPLOYMENT_DIR)
         if deployment not in sys.path:
             sys.path.insert(0, deployment)
@@ -83,72 +81,20 @@ def _cluster_enabled() -> bool:
     return _setting('CELERY_CLUSTER').lower() in _CLUSTER_ON
 
 
-def _remember_nodename(sender: str | None = None, **_kwargs: Any) -> None:
-    global _live_nodename
-    if sender:
-        _live_nodename = str(sender)
-
-
-def _ensure_nodename_hook() -> None:
-    global _nodename_hooked
-    if _nodename_hooked:
-        return
-    try:
-        from celery.signals import celeryd_init
-    except Exception:
-        return
-    celeryd_init.connect(_remember_nodename, weak=False)
-    _nodename_hooked = True
-
-
-def _control_destination() -> str:
-    """Имя, под которым воркер слушает команды. Без @ Celery сам ставит префикс celery@."""
-    if _live_nodename:
-        return _live_nodename
-    raw = _worker_hostname()
-    if not raw:
-        return ''
-    try:
-        from celery.utils.nodenames import default_nodename
-
-        return default_nodename(raw)
-    except Exception:
-        return raw if '@' in raw else f'celery@{raw}'
-
-
-def _sync_paused_consumers(paused: set[str]) -> None:
-    """Пауза семафором не отписывает consumer: сообщения всё равно забирает этот узел."""
-    global _consumers_released
+def _sync_consumers(data: dict[str, Any]) -> None:
     if not _cluster_enabled():
         return
-    hostname = _control_destination()
-    mine = _argv_queues()
-    if not hostname or not mine:
-        return
-    target = paused & mine
-    release = target - _consumers_released
-    restore = (_consumers_released & mine) - paused
-    if not release and not restore:
-        return
-    try:
-        from celery import current_app
-    except Exception:
-        return
-    failed = False
-    for name in sorted(release):
-        try:
-            current_app.control.cancel_consumer(name, destination=[hostname])
-        except Exception:
-            logger.debug('Не удалось снять consumer %s', name, exc_info=True)
-            failed = True
-    for name in sorted(restore):
-        try:
-            current_app.control.add_consumer(name, destination=[hostname])
-        except Exception:
-            logger.debug('Не удалось вернуть consumer %s', name, exc_info=True)
-            failed = True
-    if not failed:
-        _consumers_released = set(target)
+    agent = _setting('CELERY_CLUSTER_ROLE').lower() == 'agent'
+    declared = os.environ.get(QUEUE_SCOPE)
+    if declared == '*' and agent:
+        scope = None
+    elif declared is not None:
+        scope = set(filter(None, declared.split(',')))
+    else:
+        scope = _argv_queues()
+    target = queue_target(data, agent=agent, scope=scope)
+    if target is not None:
+        _subscriptions.update(target, scope)
 
 
 def _load_decision(path: Path) -> dict[str, Any] | None:
@@ -273,13 +219,11 @@ def apply_decision_limits(data: dict[str, Any] | None) -> None:
             if caps:
                 non_light_cap = min(caps)
     queue_concurrency_manager.set_non_light_cap(max(0, non_light_cap))
-    _sync_paused_consumers(paused)
+    _sync_consumers(data)
 
 
 def _load_cluster_plan() -> dict[str, Any] | None:
     """План этого узла из Redis. Нет ключа или брокер молчит — None, дальше файл."""
-    import socket
-
     flag = _setting('CELERY_CLUSTER').lower()
     if flag not in _CLUSTER_ON:
         return None
@@ -310,11 +254,30 @@ def _load_cluster_plan() -> dict[str, Any] | None:
         data = json.loads(raw)
     except (TypeError, json.JSONDecodeError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get('node_id', node_id) != node_id:
+        return None
+    if _setting('CELERY_CLUSTER_ROLE').lower() == 'agent':
+        if queue_target(data, agent=True, scope=None) is None:
+            return None
+        # После отключения супервизора кэш обновляет тот, кто применяет план.
+        try:
+            if str(DEPLOYMENT_DIR) not in sys.path:
+                sys.path.insert(0, str(DEPLOYMENT_DIR))
+            from celery_balance.cluster import save_last_plan
+
+            save_last_plan(SYSTEM_DIR, data, node_id=node_id)
+        except (ImportError, OSError):
+            logger.warning('Не удалось сохранить план агента', exc_info=True)
+    return data
 
 
 def reload_overlay_limits(path: Path | None = None) -> bool:
-    data = _load_cluster_plan() or _load_decision(path or _DECISION)
+    data = _load_cluster_plan()
+    if data is None:
+        if _cluster_enabled() and _setting('CELERY_CLUSTER_ROLE').lower() == 'agent':
+            # У агента decision.json может описывать локальный расчёт без назначений.
+            return False
+        data = _load_decision(path or _DECISION)
     if data is None:
         return False
     apply_decision_limits(data)
@@ -328,16 +291,19 @@ def start_overlay_limit_watcher(*, interval_sec: float = 30.0) -> None:
             return
         _watcher_started = True
 
-    _ensure_nodename_hook()
+    worker_ready.connect(_subscriptions.ready, weak=False)
+    if _cluster_enabled():
+        interval_sec = min(15.0, interval_sec)
+
     reload_overlay_limits()
 
     def _loop() -> None:
         while True:
+            threading.Event().wait(max(5.0, float(interval_sec)))
             try:
                 reload_overlay_limits()
             except Exception:
                 logger.debug('Не удалось обновить лимиты очередей из overlay', exc_info=True)
-            threading.Event().wait(max(5.0, float(interval_sec)))
 
     thread = threading.Thread(
         target=_loop,

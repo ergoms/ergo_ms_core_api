@@ -161,3 +161,11 @@ CORE_BRIDGE_PREFIXES = (
     'media.',
     'knowledge.',
 )
+
+# Доверенные серверные обработчики. Привязка файла остаётся у владельца объекта.
+TOOLS_INPUTS = 'core.tools.inputs'
+TOOLS_INVENTORIES = 'core.tools.inventories'
+TOOLS_DESCRIBE = 'core.tools.describe'
+TOOLS_SUBMIT = 'core.tools.submit'
+TOOLS_STATUS = 'core.tools.status'
+TOOLS_CANCEL = 'core.tools.cancel'

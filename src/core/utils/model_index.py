@@ -1,4 +1,4 @@
-"""Runtime model references; reads never download unless explicitly allowed."""
+"""Runtime model references; application processes never download."""
 
 from pathlib import Path
 import sys
@@ -13,4 +13,6 @@ def resolve_model(provider: str, name: str, *, root: Path | None = None, allow_d
     if deployment not in sys.path:
         sys.path.insert(0, deployment)
     from model_index import resolve_local_model
-    return resolve_local_model(project, provider, name, allow_download=allow_download)
+    if allow_download:
+        raise ValueError('Установка моделей возможна только при подготовке выпуска')
+    return resolve_local_model(project, provider, name)
